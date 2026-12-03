@@ -573,3 +573,98 @@ def test_base_step_warns_about_a_shallow_checkout(tmp_path):
     _, log = resolve_base(tmp_path, cwd=work, MODE="history")
     assert "shallow" not in log
 
+
+
+# --- the interview input (verify-v1.8) -----------------------------------------
+
+VERIFY_STEP = "Verify attestations"
+
+
+def _skip_record(repo, reviewed):
+    tree = git(repo, "rev-parse", f"{reviewed}^{{tree}}").stdout.strip()
+    return (
+        f"[SIGNOFF {reviewed[:7]}]: interview skipped, human accountability recorded\n\n"
+        "Signoff-Spec-Version: 1.0\nSignoff-Status: INTERVIEW_SKIPPED_BY_HUMAN\n"
+        f"Signoff-Reviewed-Commit-SHA: {reviewed}\nSignoff-Reviewed-Tree-SHA: {tree}\n"
+        "Signoff-Transcript-Digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+        "Signoff-Verified-By: tester@example.com\n"
+    )
+
+
+def _run_verify_step(work, **env):
+    """The action's last step as the runner runs it: its own script, its inputs in the environment."""
+    full_env = {
+        **os.environ,
+        "GITHUB_ACTION_PATH": os.path.join(ROOT, "verify"),
+        "MODE": "head",
+        "TARGET": "HEAD",
+        "REQUIRE": "1",
+        "BASE": "",
+        "SCAN": "",
+        **env,
+    }
+    script = step_script("verify/action.yml", VERIFY_STEP)
+    return subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=work, env=full_env, capture_output=True, text=True)
+
+
+def test_interview_input_defaults_to_required():
+    """A workflow that says nothing about the interview requires it: accepting
+    skip records is a decision somebody writes down."""
+    text = _action()
+    start = text.index("\n  interview:\n")
+    block = text[start : text.index("\nruns:", start)]
+    assert "default: 'required'" in block
+    assert "optional" in block
+
+
+def test_verify_step_reads_its_inputs_from_env_never_from_script_text():
+    text = _action()
+    start = text.index(f"    - name: {VERIFY_STEP}\n")
+    block = text[start : text.index("      run: |", start)]
+    env = dict(line.strip().split(": ", 1) for line in block.splitlines() if "${{" in line)
+    assert env == {
+        "MODE": "${{ steps.resolve.outputs.mode }}",
+        "TARGET": "${{ steps.resolve.outputs.target }}",
+        "REQUIRE": "${{ inputs.require }}",
+        "INTERVIEW": "${{ inputs.interview }}",
+        "BASE": "${{ steps.base.outputs.base }}",
+        "SCAN": "${{ steps.eligible.outputs.scan }}",
+    }
+    step = step_script("verify/action.yml", VERIFY_STEP)
+    assert "${{" not in step, "inputs reach the shell as environment variables, not as script text"
+    assert '--interview "$INTERVIEW"' in step and '--require "$REQUIRE"' in step
+
+
+def test_the_interview_input_decides_whether_a_skip_record_passes(tmp_path):
+    repo = init_repo(tmp_path / "repo")
+    work = commit_file(repo, "a.txt", "hello", "initial commit")
+    git(repo, "commit", "-q", "--allow-empty", "-m", _skip_record(repo, work))
+    skip = git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    required = _run_verify_step(repo, INTERVIEW="required")
+    assert required.returncode == 1, required.stdout + required.stderr
+    assert f"FAIL: {skip[:7]} records that the interview was skipped for {work[:7]}; this check requires an interview" in required.stdout
+
+    optional = _run_verify_step(repo, INTERVIEW="optional")
+    assert optional.returncode == 0, optional.stdout + optional.stderr
+    assert f"PASS: {skip[:7]} records that the interview was skipped for its parent {work[:7]}" in optional.stdout
+
+    counted = _run_verify_step(repo, INTERVIEW="optional", MODE="history")
+    assert counted.returncode == 0, counted.stdout + counted.stderr
+    not_counted = _run_verify_step(repo, INTERVIEW="required", MODE="history")
+    assert not_counted.returncode == 1
+    assert "skip record(s) not counted: this check requires an interview" in not_counted.stdout
+
+
+@pytest.mark.parametrize("value", ["", "Optional", "true", "optional required"])
+def test_an_interview_value_the_verifier_does_not_know_fails_the_check(tmp_path, value):
+    """An unset variable, a capital letter, a boolean: none of them is the word
+    that accepts skip records, and none is read as the default either. The
+    check stops with the two words it knows."""
+    repo = init_repo(tmp_path / "repo")
+    work = commit_file(repo, "a.txt", "hello", "initial commit")
+    git(repo, "commit", "-q", "--allow-empty", "-m", _skip_record(repo, work))
+    proc = _run_verify_step(repo, INTERVIEW=value)
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "--interview" in proc.stderr and "'required', 'optional'" in proc.stderr
+    assert "PASS" not in proc.stdout

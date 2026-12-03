@@ -104,6 +104,7 @@ jobs:
       - uses: jerrylin96/git-signoff/verify@verify-v1.8
         with:
           trusted-branches: "{default_branch}"   # pull requests merge into {default_branch}
+          interview: {interview}   # optional: a recorded skip of the interview also passes. required: only an interview does
 """
 # trusted-branches: the action takes the default branch's history as needing no
 # attestation of its own, and any other branch's only when the workflow names
@@ -112,6 +113,13 @@ jobs:
 # default, and naming the default branch changes nothing.
 # The branch name is quoted wherever it is written: a plain YAML scalar such as
 # 1.10, 007 or True is a number or a boolean, not that branch.
+# interview: the action requires the interview when a workflow says nothing, so
+# the choice made at setup is written out either way. This line is what the
+# check accepts; the same word in .git-signoff/config.json is what attest.py
+# offers the person signing off.
+
+INTERVIEW_SETTINGS = ("optional", "required")
+INTERVIEW_DEFAULT = "optional"  # a first install; an existing one keeps what its workflow does
 
 NOTES_WORKFLOW_TEMPLATE = """name: git-signoff notes
 
@@ -199,15 +207,35 @@ def ruleset_payload(integration_branch: str) -> dict:
     return payload
 
 
-def scaffold_config(repo_root: Path, integration_branch: str) -> Path:
+def scaffold_config(repo_root: Path, integration_branch: str, interview: str = INTERVIEW_DEFAULT) -> Path:
     """.git-signoff/config.json: the one place the integration branch is chosen.
     Read by attest.py (fallback reference, direct-push detection) and rendered
-    into the workflow's push filter and the ruleset's target branch."""
+    into the workflow's push filter and the ruleset's target branch.
+    `interview` is the word the workflow carries too: attest.py reads it here
+    to refuse a skip early where the check would reject it anyway."""
     config_file = repo_root / CONFIG_RELPATH
     ensure_no_symlink_in_path(repo_root, config_file)
     config_file.parent.mkdir(parents=True, exist_ok=True)
-    config_file.write_text(json.dumps({"integration_branch": integration_branch}, indent=2) + "\n", encoding="utf-8")
+    config = {"integration_branch": integration_branch, "interview": interview}
+    config_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     return config_file
+
+
+def existing_interview_setting(repo_root: Path) -> Optional[str]:
+    """What the check already installed here does with a skip record: None when
+    there is no workflow (a first install), "optional" when the workflow says
+    so, "required" otherwise. A workflow that says nothing requires the
+    interview, which is every install from before the option existed, so
+    running init again never starts accepting skip records unasked."""
+    wf_file = repo_root / ".github" / "workflows" / "git-signoff.yml"
+    if not wf_file.is_file():
+        return None
+    try:
+        text = wf_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return "required"
+    says_optional = re.search(r"""^[ \t]*interview:[ \t]*(["']?)optional\1[ \t]*(#.*)?$""", text, re.MULTILINE)
+    return "optional" if says_optional else "required"
 
 
 @dataclass
@@ -233,6 +261,7 @@ class InitResult:
     ruleset: RulesetResult
     pr_url: Optional[str] = None
     destinations: list[Path] = field(default_factory=list)
+    interview: str = INTERVIEW_DEFAULT
 
 
 def is_valid_slug(slug: str) -> bool:
@@ -383,13 +412,14 @@ def ensure_no_symlink_in_path(repo_root: Path, target: Path) -> None:
         curr = curr.parent
 
 
-def scaffold_workflow(repo_root: Path, default_branch: str = "main") -> Path:
-    """`default_branch` is the integration branch the workflow gates."""
+def scaffold_workflow(repo_root: Path, default_branch: str = "main", interview: str = INTERVIEW_DEFAULT) -> Path:
+    """`default_branch` is the integration branch the workflow gates;
+    `interview` is whether its check accepts a skip record."""
     wf_dir = repo_root / ".github" / "workflows"
     wf_file = wf_dir / "git-signoff.yml"
     ensure_no_symlink_in_path(repo_root, wf_file)
     wf_dir.mkdir(parents=True, exist_ok=True)
-    wf_file.write_text(WORKFLOW_TEMPLATE.format(default_branch=default_branch), encoding="utf-8")
+    wf_file.write_text(WORKFLOW_TEMPLATE.format(default_branch=default_branch, interview=interview), encoding="utf-8")
     return wf_file
 
 
@@ -1317,6 +1347,7 @@ def run_init(
     skill_source: Optional[Path] = None,
     skill_target: str = "auto",
     integration_branch: Optional[str] = None,
+    interview: Optional[str] = None,
 ) -> InitResult:
     ctx = detect_git_context(repo_root)
     root = ctx.root
@@ -1336,6 +1367,27 @@ def run_init(
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$", chosen_integration):
         raise RuntimeError(f"Invalid integration branch name: {chosen_integration!r}")
     ctx.default_branch = chosen_integration
+
+    # Whether a signoff may skip the interview is chosen here as well, and
+    # written to both places that read it (the workflow and the config). The
+    # word offered is what the repository does today: a workflow already
+    # installed keeps its setting, and one that says nothing requires the
+    # interview. An answer that is neither word stops the run. It is not read
+    # as the default, which on a first install lets the interview be skipped.
+    if interview:
+        chosen_interview = interview
+    else:
+        if not non_interactive:
+            print("  May a signoff skip the interview? A skip is recorded in the attestation and the check reports it.")
+            print("    optional: yes.   required: no, every signoff answers the interview.")
+        chosen_interview = prompt_user(
+            "Interview (optional or required)",
+            default=existing_interview_setting(root) or INTERVIEW_DEFAULT,
+            non_interactive=non_interactive,
+        )
+    chosen_interview = chosen_interview.strip().lower()
+    if chosen_interview not in INTERVIEW_SETTINGS:
+        raise RuntimeError(f"Invalid interview setting: {chosen_interview!r} (expected 'optional' or 'required')")
 
     if ctx.is_unborn:
         staged = subprocess.run(
@@ -1477,10 +1529,10 @@ def run_init(
 
         # Step 4: Scaffold files
         scaffold_started = True
-        scaffold_workflow(root, default_branch=ctx.default_branch)
+        scaffold_workflow(root, default_branch=ctx.default_branch, interview=chosen_interview)
         scaffold_notes_workflow(root, default_branch=ctx.default_branch)
         scaffold_profile(root, profile_id=effective_profile)
-        scaffold_config(root, integration_branch=ctx.default_branch)
+        scaffold_config(root, integration_branch=ctx.default_branch, interview=chosen_interview)
         vendor_skill(root, source=skill_source, destinations=resolved_dests, allow_dirty=allow_dirty)
         if effective_slug and not skip_badge:
             inject_readme_badge(root, slug=effective_slug)
@@ -1542,6 +1594,7 @@ def run_init(
         ruleset=ruleset_res,
         pr_url=pr_url,
         destinations=resolved_dests,
+        interview=chosen_interview,
     )
 
 
@@ -1553,6 +1606,13 @@ def parse_args(args: Optional[list[str]] = None) -> argparse.Namespace:
         "--integration-branch",
         help="Branch pull requests merge into; written to .git-signoff/config.json and used by the workflow, "
         "the ruleset, and attest.py (default: detected, confirmed interactively)",
+    )
+    parser.add_argument(
+        "--interview",
+        choices=INTERVIEW_SETTINGS,
+        help="Whether a signoff may skip the interview: 'optional' lets it, and the skip is recorded and reported by the "
+        "check; 'required' does not. Written to the workflow and to .git-signoff/config.json (default: asked; "
+        "without a prompt, what the installed workflow does, or 'optional' on a first install)",
     )
     parser.add_argument("--skip-ruleset", action="store_true", help="Skip GitHub Ruleset creation")
     parser.add_argument("--skip-badge", action="store_true", help="Skip README badge injection")
@@ -1584,6 +1644,7 @@ def main() -> int:
             skill_source=args.skill_source,
             skill_target=args.skill_target,
             integration_branch=args.integration_branch,
+            interview=args.interview,
         )
         print(f"\n[3/5] 🌿 Created feature branch '{res.branch}' with scaffold commit.")
         root_dir = Path.cwd()
@@ -1596,6 +1657,13 @@ def main() -> int:
         hint = single_destination_hint(root_dir, res.destinations, args.skill_target)
         if hint:
             print(f"  ℹ️  {hint}")
+        if res.interview == "optional":
+            print(
+                "  ℹ️  Interview: optional. A signoff may record that the interview was skipped, and the check accepts "
+                "it and says so. Re-run with --interview required to turn that off."
+            )
+        else:
+            print("  ℹ️  Interview: required. Only a signoff with an interview satisfies the check.")
         
         # Surfacing ruleset status
         if res.ruleset.status == "created":

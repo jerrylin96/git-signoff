@@ -13,6 +13,9 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import init
 
 SKILL_SRC = Path(__file__).parent.parent / "skills" / "git-signoff"
+INTERVIEW_LINE = (
+    "          interview: {value}   # optional: a recorded skip of the interview also passes. required: only an interview does\n"
+)
 
 
 @pytest.fixture
@@ -379,6 +382,7 @@ def test_scaffold_workflow_names_the_integration_branch_as_trusted(temp_git_repo
             "      - uses: jerrylin96/git-signoff/verify@verify-v1.8\n"
             "        with:\n"
             f'          trusted-branches: "{branch}"   # pull requests merge into {branch}\n'
+            + INTERVIEW_LINE.format(value="optional")
         )
 
 
@@ -506,7 +510,54 @@ def test_ruleset_payload_renders_the_integration_branch_and_leaves_the_template_
 def test_scaffold_config_writes_the_integration_branch(temp_git_repo):
     path = init.scaffold_config(temp_git_repo, "dev")
     assert path == temp_git_repo / ".git-signoff" / "config.json"
-    assert json.loads(path.read_text()) == {"integration_branch": "dev"}
+    assert json.loads(path.read_text()) == {"integration_branch": "dev", "interview": "optional"}
+
+
+@pytest.mark.parametrize("value", ["optional", "required"])
+def test_scaffold_writes_the_interview_setting_to_the_workflow_and_the_config(temp_git_repo, value):
+    """One choice, two readers: the workflow is what the check accepts, the
+    config is what attest.py offers. They are written together so they agree."""
+    init.scaffold_workflow(temp_git_repo, default_branch="main", interview=value)
+    workflow = (temp_git_repo / ".github" / "workflows" / "git-signoff.yml").read_text(encoding="utf-8")
+    assert workflow.endswith(
+        '          trusted-branches: "main"   # pull requests merge into main\n' + INTERVIEW_LINE.format(value=value)
+    )
+    config = init.scaffold_config(temp_git_repo, "main", interview=value)
+    assert json.loads(config.read_text()) == {"integration_branch": "main", "interview": value}
+    assert init.existing_interview_setting(temp_git_repo) == value
+
+
+@pytest.mark.parametrize(
+    "with_block,expected",
+    [
+        (None, None),  # no workflow at all: a first install
+        ('          trusted-branches: "main"\n', "required"),  # says nothing, and the action then requires it
+        ("          interview: optional\n", "optional"),
+        ('          interview: "optional"   # a comment\n', "optional"),
+        ("          interview: 'optional'\n", "optional"),
+        ("          interview: required\n", "required"),
+        ("          # interview: optional\n", "required"),
+        ("          interview: optional-for-now\n", "required"),
+        ("          interview: Optional\n", "required"),  # the action rejects it; it is not the word
+    ],
+)
+def test_existing_interview_setting_reads_what_the_installed_workflow_does(temp_git_repo, with_block, expected):
+    if with_block is not None:
+        workflow = temp_git_repo / ".github" / "workflows" / "git-signoff.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text(
+            "jobs:\n  verify-signoff:\n    steps:\n      - uses: jerrylin96/git-signoff/verify@verify-v1.7\n        with:\n"
+            + with_block,
+            encoding="utf-8",
+        )
+    assert init.existing_interview_setting(temp_git_repo) == expected
+
+
+def test_existing_interview_setting_of_an_unreadable_workflow_is_required(temp_git_repo):
+    workflow = temp_git_repo / ".github" / "workflows" / "git-signoff.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_bytes(b"\xff\xfe interview: optional\n")
+    assert init.existing_interview_setting(temp_git_repo) == "required"
 
 
 def test_setup_ruleset_gh_create_success(temp_git_repo):
@@ -571,6 +622,11 @@ def test_parse_cli_arguments():
     assert args.non_interactive is True
     assert args.integration_branch == "dev"
     assert init.parse_args([]).integration_branch is None
+    assert init.parse_args([]).interview is None, "no flag means: ask, or keep what the repository does"
+    assert init.parse_args(["--interview", "required"]).interview == "required"
+    assert init.parse_args(["--interview", "optional"]).interview == "optional"
+    with pytest.raises(SystemExit):
+        init.parse_args(["--interview", "sometimes"])
     assert args.profile == "domain-science"
     assert args.branch == "custom/init"
     assert args.skip_ruleset is True
@@ -619,11 +675,14 @@ def test_end_to_end_init(temp_git_repo):
     assert ".github/workflows/git-signoff.yml" in committed_files and ".github/workflows/git-signoff-notes.yml" in committed_files
     # The integration branch is chosen once and committed with the scaffold
     config = json.loads((temp_git_repo / ".git-signoff" / "config.json").read_text())
-    assert config == {"integration_branch": "main"}
+    # A first install lets a signoff skip the interview unless told otherwise,
+    # and says so in both places that read the choice.
+    assert config == {"integration_branch": "main", "interview": "optional"}
+    assert result.interview == "optional"
     # ...and named to the verify step as the branch whose history is the trusted base
-    assert '          trusted-branches: "main"   # pull requests merge into main\n' in (
-        temp_git_repo / ".github" / "workflows" / "git-signoff.yml"
-    ).read_text()
+    assert (
+        '          trusted-branches: "main"   # pull requests merge into main\n' + INTERVIEW_LINE.format(value="optional")
+    ) in (temp_git_repo / ".github" / "workflows" / "git-signoff.yml").read_text()
     committed = subprocess.check_output(["git", "show", "HEAD:.git-signoff/config.json"], cwd=temp_git_repo, text=True)
     assert json.loads(committed) == config
 
@@ -643,7 +702,10 @@ def test_explicit_integration_branch_drives_workflow_config_ruleset_and_base(tem
     )
     assert result.success
     assert result.pr_url == "https://github.com/example-org/test-project/compare/dev...git-signoff/init?expand=1"
-    assert json.loads((temp_git_repo / ".git-signoff" / "config.json").read_text()) == {"integration_branch": "dev"}
+    assert json.loads((temp_git_repo / ".git-signoff" / "config.json").read_text()) == {
+        "integration_branch": "dev",
+        "interview": "optional",
+    }
     workflow = (temp_git_repo / ".github" / "workflows" / "git-signoff.yml").read_text()
     assert 'branches: [ "dev" ]' in workflow
     # dev is not the default branch, so the verify step has to be told its history is the trusted base
@@ -663,6 +725,140 @@ def test_invalid_integration_branch_name_is_refused_before_any_mutation(temp_git
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=temp_git_repo, text=True).strip() == head
     assert not (temp_git_repo / ".git-signoff").exists()
     assert subprocess.check_output(["git", "branch", "--show-current"], cwd=temp_git_repo, text=True).strip() == "main"
+
+
+def _init(repo, **kwargs):
+    return init.run_init(
+        repo_root=repo, profile_id="software-general", slug="example-org/test-project", skip_ruleset=True,
+        skill_source=SKILL_SRC, integration_branch="main", **{"non_interactive": True, **kwargs},
+    )
+
+
+def _interview_written(repo):
+    """(workflow's setting, config's setting) as scaffolded."""
+    workflow = (repo / ".github" / "workflows" / "git-signoff.yml").read_text()
+    lines = [line.split("#")[0].split(":", 1)[1].strip() for line in workflow.splitlines() if line.strip().startswith("interview:")]
+    assert len(lines) == 1, workflow
+    return lines[0], json.loads((repo / ".git-signoff" / "config.json").read_text()).get("interview")
+
+
+def test_interview_flag_is_written_to_the_workflow_and_the_config(temp_git_repo):
+    result = _init(temp_git_repo, interview="required")
+    assert result.interview == "required"
+    assert _interview_written(temp_git_repo) == ("required", "required")
+    committed = subprocess.check_output(["git", "show", "HEAD:.github/workflows/git-signoff.yml"], cwd=temp_git_repo, text=True)
+    assert INTERVIEW_LINE.format(value="required") in committed
+
+
+def _install_a_workflow_from_before_the_option(repo, extra=""):
+    workflow = repo / ".github" / "workflows" / "git-signoff.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(
+        "name: attested by humans\non:\n  pull_request:\njobs:\n  verify-signoff:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - uses: actions/checkout@v4\n      - uses: jerrylin96/git-signoff/verify@verify-v1.7\n" + extra,
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "ci: git-signoff as installed earlier"], cwd=repo, check=True)
+
+
+def test_rerun_over_an_install_from_before_the_option_keeps_the_interview_required(temp_git_repo):
+    """Its check has never accepted a skip record. Running init again to move
+    to a newer pin must not start accepting them because nobody said no."""
+    _install_a_workflow_from_before_the_option(temp_git_repo)
+    result = _init(temp_git_repo)
+    assert result.interview == "required"
+    assert _interview_written(temp_git_repo) == ("required", "required")
+
+
+def test_rerun_keeps_an_installed_optional_setting_and_the_flag_overrides_either_way(tmp_path, temp_git_repo):
+    _install_a_workflow_from_before_the_option(temp_git_repo, extra="        with:\n          interview: optional\n")
+    assert _init(temp_git_repo).interview == "optional"
+    assert _interview_written(temp_git_repo) == ("optional", "optional")
+
+    other = tmp_path / "other"
+    shutil.copytree(temp_git_repo, other)
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=other, check=True)
+    assert _init(other, branch="git-signoff/again", interview="required").interview == "required"
+    assert _interview_written(other) == ("required", "required")
+
+
+def test_rerun_flag_can_open_an_install_that_required_the_interview(temp_git_repo):
+    _install_a_workflow_from_before_the_option(temp_git_repo)
+    assert _init(temp_git_repo, interview="optional").interview == "optional"
+    assert _interview_written(temp_git_repo) == ("optional", "optional")
+
+
+def _answers(monkeypatch, interview_answer):
+    """Stand in for the person at the prompt: answer the interview question
+    (None presses Enter), take every other default."""
+    asked = []
+
+    def fake(prompt_text, default="", non_interactive=False):
+        asked.append((prompt_text, default))
+        return interview_answer if interview_answer is not None and prompt_text.startswith("Interview") else default
+
+    monkeypatch.setattr(init, "prompt_user", fake)
+    return asked
+
+
+def test_interview_is_asked_with_the_default_a_first_install_gets(temp_git_repo, monkeypatch):
+    asked = _answers(monkeypatch, "required")
+    result = _init(temp_git_repo, non_interactive=False)
+    assert [default for prompt, default in asked if prompt.startswith("Interview")] == ["optional"]
+    assert result.interview == "required"
+    assert _interview_written(temp_git_repo) == ("required", "required")
+
+
+def test_interview_prompt_offers_what_the_installed_workflow_does(temp_git_repo, monkeypatch):
+    _install_a_workflow_from_before_the_option(temp_git_repo)
+    asked = _answers(monkeypatch, None)
+    result = _init(temp_git_repo, non_interactive=False)
+    assert [default for prompt, default in asked if prompt.startswith("Interview")] == ["required"]
+    assert result.interview == "required"
+
+
+def test_interview_is_not_asked_when_the_flag_says_it(temp_git_repo, monkeypatch):
+    asked = _answers(monkeypatch, "required")
+    assert _init(temp_git_repo, non_interactive=False, interview="optional").interview == "optional"
+    assert not [prompt for prompt, _ in asked if prompt.startswith("Interview")]
+
+
+@pytest.mark.parametrize("answer", ["Required", " OPTIONAL "])
+def test_interview_answer_is_read_without_regard_to_case_or_spaces(temp_git_repo, monkeypatch, answer):
+    _answers(monkeypatch, answer)
+    assert _init(temp_git_repo, non_interactive=False).interview == answer.strip().lower()
+
+
+@pytest.mark.parametrize("answer", ["yes", "skip", "1", "optional required"])
+def test_an_interview_answer_that_is_neither_word_is_refused_before_any_mutation(temp_git_repo, monkeypatch, answer):
+    """Not read as the default: the default lets a signoff skip the interview,
+    and that is never chosen by a typing mistake."""
+    _answers(monkeypatch, answer)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=temp_git_repo, text=True).strip()
+    with pytest.raises(RuntimeError, match="Invalid interview setting"):
+        _init(temp_git_repo, non_interactive=False)
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=temp_git_repo, text=True).strip() == head
+    assert not (temp_git_repo / ".git-signoff").exists()
+    assert subprocess.check_output(["git", "branch", "--show-current"], cwd=temp_git_repo, text=True).strip() == "main"
+
+
+def test_run_init_refuses_an_interview_value_it_does_not_know(temp_git_repo):
+    with pytest.raises(RuntimeError, match="Invalid interview setting"):
+        _init(temp_git_repo, interview="sometimes")
+    assert not (temp_git_repo / ".git-signoff").exists()
+
+
+def test_scaffolded_config_is_one_the_producer_accepts(temp_git_repo):
+    """init writes the key and attest.py reads it: the two files ship from the
+    same folder but only this pins that they agree on the words."""
+    sys.path.insert(0, str(Path(__file__).parent.parent / "scripts" / "tests"))
+    from _attest_loader import attest
+
+    for value in ("optional", "required"):
+        init.scaffold_config(temp_git_repo, "main", interview=value)
+        assert attest.read_config(str(temp_git_repo)) == {"integration_branch": "main", "interview": value}
+    assert set(init.INTERVIEW_SETTINGS) == set(attest.INTERVIEW_SETTINGS)
 
 
 def test_base_branch_safety(temp_git_repo):
@@ -2467,3 +2663,36 @@ def test_commit_env_honors_explicit_identity_sources(tmp_path, monkeypatch):
     env = init._get_commit_env(repo_dir)
     assert env["GIT_AUTHOR_NAME"] == "Env Author" and env["GIT_AUTHOR_EMAIL"] == "env@example.com"
     assert env["GIT_COMMITTER_NAME"] == "Signoff Bot"  # committer half had no explicit source
+
+
+# --- the scaffolded workflow against the action it calls ------------------------
+
+
+def _action_inputs():
+    """Input names and defaults declared by verify/action.yml (read as text: CI installs no YAML parser)."""
+    text = (Path(__file__).parent.parent / "verify" / "action.yml").read_text(encoding="utf-8")
+    block = text[text.index("\ninputs:\n") : text.index("\nruns:\n")]
+    inputs, name = {}, None
+    for line in block.splitlines():
+        if line.startswith("  ") and not line.startswith("   ") and line.rstrip().endswith(":"):
+            name = line.strip()[:-1]
+            inputs[name] = None
+        elif name and line.strip().startswith("default:"):
+            inputs[name] = line.split("default:", 1)[1].strip().strip("'\"")
+    return inputs
+
+
+def test_scaffolded_workflow_passes_only_inputs_the_action_declares(temp_git_repo):
+    """GitHub drops an input the action does not declare with a warning nobody
+    reads, and the action then runs on its default. For `interview` the default
+    is the strict one, so a renamed input would quietly reject every skip
+    record; for `trusted-branches` it would quietly trust less."""
+    init.scaffold_workflow(temp_git_repo, default_branch="main", interview="optional")
+    lines = (temp_git_repo / ".github" / "workflows" / "git-signoff.yml").read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if "jerrylin96/git-signoff/verify@" in line)
+    assert lines[start + 1].strip() == "with:"
+    passed = [line.split(":", 1)[0].strip() for line in lines[start + 2 :] if line.startswith(" " * 10)]
+    assert passed == ["trusted-branches", "interview"]
+    declared = _action_inputs()
+    assert set(passed) <= set(declared), declared
+    assert declared["interview"] == "required", "a workflow that says nothing requires the interview"

@@ -57,6 +57,16 @@ inputs:
       in release/*). Name the branch pull requests merge into when it is not
       the default branch.
     default: ''
+  interview:
+    description: >-
+      'required' (default): only an attestation of an interview satisfies this
+      check. 'optional': a skip record does too, which is a signoff whose
+      author asked to skip the interview and is recorded as having done so
+      (status INTERVIEW_SKIPPED_BY_HUMAN). The check reports which of the two
+      it found. Only this input decides: the repository's
+      .git-signoff/config.json is early word for whoever runs /git-signoff
+      and is not read here. Any other value fails the check.
+    default: 'required'
 
 runs:
   using: 'composite'
@@ -294,10 +304,12 @@ runs:
       env:
         MODE: ${{ steps.resolve.outputs.mode }}
         TARGET: ${{ steps.resolve.outputs.target }}
+        REQUIRE: ${{ inputs.require }}
+        INTERVIEW: ${{ inputs.interview }}
         BASE: ${{ steps.base.outputs.base }}
         SCAN: ${{ steps.eligible.outputs.scan }}
       run: |
         # shellcheck disable=SC2086  # SCAN is a space-separated list of refs
         python3 "${GITHUB_ACTION_PATH}/../skills/git-signoff/verify_signoff.py" \
-          --mode "$MODE" --target "$TARGET" --require '${{ inputs.require }}' \
+          --mode "$MODE" --target "$TARGET" --require "$REQUIRE" --interview "$INTERVIEW" \
           ${BASE:+--base "$BASE"} ${SCAN:+--scan-refs $SCAN}

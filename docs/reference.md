@@ -35,6 +35,7 @@ back to the state it found.
 | `--profile {domain-science,software-general}` | Interview profile written to `.git-signoff/profile.md`. Default: recommended from the repository's manifests and notebooks, confirmed interactively. |
 | `--branch NAME` | Setup branch (default `git-signoff/init`; a timestamp suffix is added if it exists). |
 | `--integration-branch NAME` | The branch pull requests merge into. Written to `.git-signoff/config.json` and used for the workflow's push filter, the verify action's `trusted-branches` input, the ruleset's target (`refs/heads/NAME`), the setup branch's base, and `attest.py`'s fallback reference. Default: detected (`origin/HEAD`, else a candidate list), confirmed interactively. An installed GitHub ruleset that targets a different branch is reported with the manual step, never edited. |
+| `--interview {optional,required}` | Whether a signoff may skip the interview here. Written to both places that read it: the verify step's `interview` input in the workflow (what the check accepts) and `"interview"` in `.git-signoff/config.json` (what `attest.py commit --skip-interview` does). Default: asked. The value offered, and taken with `--non-interactive`, is what the workflow already installed does, where one that does not mention the input requires the interview; on a first install it is `optional`. An answer that is neither word stops the run before anything is written. |
 | `--skill-target {auto,claude,agents,both}` | Where to vendor the skill: `.claude/skills/git-signoff`, `.agents/skills/git-signoff`, or both. `auto` reads repository markers; a greenfield repo prompts (non-interactive: both). Existing installs are always re-vendored. |
 | `--skill-source PATH` | Vendor from a local `skills/git-signoff/` folder instead of cloning the pin tag (offline installs). |
 | `--skip-ruleset` | Do not write `.git-signoff/ruleset.json` or try `gh` to create the GitHub ruleset. |
@@ -48,7 +49,7 @@ Files written (all under the repository root): `.github/workflows/git-signoff.ym
 `.github/workflows/git-signoff-notes.yml` (notes recovery via the `recover`
 composite action, on push to the integration branch),
 `.git-signoff/profile.md`, `.git-signoff/config.json` (`{"integration_branch":
-NAME}`), `.git-signoff/ruleset.json` (rendered for that branch; the portable
+NAME, "interview": "optional" | "required"}`), `.git-signoff/ruleset.json` (rendered for that branch; the portable
 `verify/ruleset.json` template keeps `~DEFAULT_BRANCH`), `README.md` (badge),
 and the skill folder(s) with a `VENDORED-FROM` stamp (source, ref, commit).
 
@@ -138,6 +139,15 @@ the tip is already an attestation. The reference skips the upstream step
 below and starts at the integration branch. Output gains `target` and
 `target_ref`.
 
+**Over a skip record** (both modes). A tip that is a sound skip record
+(status `INTERVIEW_SKIPPED_BY_HUMAN`, accepted by the verifier as an
+attestation of its parent) is the one attestation commit `prepare` does not
+refuse: nobody was interviewed about the range it covers, so an interview may
+still be held. `prepare` warns, naming the record and who wrote it, the
+reviewed commit is the skip record itself (it holds the same tree), and
+`commit` writes the interview's attestation on top of it. A skip record the
+verifier rejects is refused like any other attestation tip.
+
 **HEAD mode** (no `--target`): refuses a dirty tree (exit 3). Resolves HEAD as the reviewed commit and the
 reference, in this order: `--reference`; `HEAD@{upstream}` when it is a strict
 ancestor of HEAD (after `git push -u origin <feature>` the upstream is the
@@ -150,7 +160,8 @@ On the integration branch itself: an upstream that is a strict ancestor of
 HEAD is the reviewer's own unpushed range and is attested as such; a diverged
 upstream is exit 3 (reconcile first); nothing unpushed is exit 2 (there is no
 range here — attest the branch under review). A malformed `config.json` is
-exit 2, never a silent fallback. Then the merge-base
+exit 2, never a silent fallback, and so is an `"interview"` value other than
+`"required"` or `"optional"`. Then the merge-base
 and the tree. Writes the preparation record `.git/git-signoff/prepared.json`
 (per worktree: reviewed, base and tree SHAs, reference, timestamp, resolved
 profile), which is the only state `commit` will attest. Prints:
@@ -199,7 +210,9 @@ Branches awaiting review: after `git fetch --prune`, every `refs/remotes/origin/
 not merged into the base (`--reference`, else the integration branch —
 neither: exit 2), excluding the base itself and tips whose subject is an
 attestation, ordered by most recent committer date, ten by default (`--limit`,
-`--all`). Each row: branch, short SHA, date, commits ahead, subject. An empty
+`--all`). Each row: branch, short SHA, date, commits ahead, subject. Where
+the repository's config says `"interview": "required"`, a tip that is a skip
+record still awaits its interview and is listed. An empty
 list prints why (merged / attested / base counts). `--json`: `base`,
 `base_source`, `integration_branch`, `candidates`, `total`, `truncated`,
 `skipped`.
@@ -240,6 +253,27 @@ with `unavailable`/`unavailable`; no bytes without the flag → exit 4); builds
 interview=<level>/<profile-id>[/sha256:<digest>]`); builds the message and
 runs the verifier's structural check on it (a failure here is a bug in the
 helper → exit 7).
+
+**`--skip-interview`** writes a skip record instead of an interview
+attestation (gsa-core §2.2): the human asked to sign off without the
+interview. It replaces `--level`, and `--level`, `--tradeoff` and `--risk`
+are refused with it (exit 2), as is a `commit` with neither `--level` nor
+`--skip-interview`. Everything else above applies unchanged: the preparation
+record, the single snapshot, the approval marker, `--ack-no-transcript`,
+signing, notes, target mode, escrow. What differs in the message: the
+subject is `[SIGNOFF <sha>]: interview skipped, human accountability
+recorded`; `Signoff-Status` is `INTERVIEW_SKIPPED_BY_HUMAN` whether the
+digest is `sha256:…` or `unavailable`; there is no `Signoff-Tradeoff` and no
+`Signoff-Risk` (`none` would read as a finding); `Signoff-Agent` ends in
+`interview=skipped`; `--summary`, when given, is the human's reason. Two
+refusals come before the transcript is read, also for `--dry-run`: exit 2
+where `.git-signoff/config.json` says `"interview": "required"`, and exit 3
+when the prepared tip is itself a skip record (there is nothing to add). The
+helper never derives this status: it writes it for this flag and for nothing
+else. The self-check runs the verifier as a check that accepts skip records
+would (`check_head(..., allow_skipped=True)`). An interview attestation is
+still checked the strict way, so a status mix-up in the helper fails the
+self-check (exit 7) and leaves nothing behind.
 
 Before loading preparation state, and again after snapshot/retries before
 writing, `commit` rejects a local practice record for this session (exit 3,
@@ -344,8 +378,8 @@ other parent is not covered by that transcript.
 | Code | Meaning |
 |---|---|
 | 0 | Success. A refused notes push or unconfirmed `commit --escrow-config` upload is reported, not fatal. |
-| 2 | Usage or argument error, including unsafe free text; `--reference` that does not resolve; no default reference; missing sibling `verify_signoff.py` or `escrow.py`. |
-| 3 | Stale or dirty: no preparation record (`prepare` has not run); HEAD or its tree differs from the record; the interview profile changed since `prepare`; real prepare/commit has unstaged or staged changes; the marker names an ancestor of HEAD; real prepare sees an already-attested tip; a local practice record (or an error checking it) prevents real prepare/marker/commit/dry-run; a recognized practice event also prevents commit/dry-run; learning capture or `--check-snapshot` detects drift; target mode: `origin/<target>` moved since `prepare`, or the lease push was rejected (notes already published stand). |
+| 2 | Usage or argument error, including unsafe free text; `--reference` that does not resolve; no default reference; missing sibling `verify_signoff.py` or `escrow.py`; `commit` with neither `--level` nor `--skip-interview`, or with `--skip-interview` and any of `--level`, `--tradeoff`, `--risk`; `--skip-interview` on a repository whose config requires the interview; a malformed `.git-signoff/config.json`. |
+| 3 | Stale or dirty: no preparation record (`prepare` has not run); HEAD or its tree differs from the record; the interview profile changed since `prepare`; real prepare/commit has unstaged or staged changes; the marker names an ancestor of HEAD; real prepare sees an already-attested tip (a sound skip record excepted); `commit --skip-interview` over a skip record; a local practice record (or an error checking it) prevents real prepare/marker/commit/dry-run; a recognized practice event also prevents commit/dry-run; learning capture or `--check-snapshot` detects drift; target mode: `origin/<target>` moved since `prepare`, or the lease push was rejected (notes already published stand). |
 | 4 | Transcript or escrow CLI problem: transcript unavailable without `--ack-no-transcript`; marker not found; marker for an unrelated commit; `escrow-store` or `escrow-recover` configuration, archive Git, manifest, digest, or `age` failure. |
 | 5 | `GIT_SIGNOFF_PROFILE_FILE` set but unreadable. A malformed repo-local profile is *not* an error (falls back, reported). |
 | 6 | git failure (rev-parse, commit, notes append), or failure to write a local practice-start record. |
@@ -376,6 +410,7 @@ composite action `jerrylin96/git-signoff/verify@verify-v1.8`.
 
 ```
 verify_signoff.py [--repo PATH] [--mode {head,history}] [--target REV] [--require N] [--base REV] [--scan-refs REF ...]
+                  [--interview {required,optional}]
 verify_signoff.py --audit [COMMIT] [--export PATH] [--repo PATH]
 verify_signoff.py --version
 ```
@@ -387,6 +422,7 @@ verify_signoff.py --version
 | `--mode history` | Badge check: `--target` (a ref) must reach at least `--require` (default 1) valid attestations — attestation commits reachable from the ref that corroborate their trailers (a rebased attestation commit does not), and notes on objects in that history (a reachable commit or the tree of one) whose trailers name that object as the reviewed commit or tree; a note on anything else is reported as skipped, a note that names another object (e.g. copied by `notes.rewriteRef` onto a rebased commit) as invalid — counted once per reviewed commit, a merged note included. |
 | `--scan-refs REF ...` | Head mode: also consider sound attestation commits reachable from these refs (patterns expand via `for-each-ref`); a tree match proves the same code state was attested, not that this PR, base, or interview was reviewed. The composite action passes the merged same-repository pull request's head for the target; the verifier trusts no ref it was not given. |
 | `--base REV` | Head mode: history that needs no attestation of its own, such as the pull request's target branch or the branch tip before a push. A merge parent that is `REV` or an ancestor of it is accounted for. `REV` is a commit id, `HEAD` or a ref, with `^` and `~` as git reads them. A name under `refs/` means that ref and no other. A short name means a branch (`refs/heads/NAME`, `refs/remotes/NAME`), never a tag of the same name, which git would read first: name a tag in full (`refs/tags/NAME`). A short name that two branches answer to is refused. Without `--base`, or when `REV` does not resolve or already contains the target, no parent is, and both parents of a merge must be attested (the failure line says which of the three it was). A commit does not record which parent was the protected branch, so the caller names it, and should name only history that changes through this check; the composite action reads it from the event (`base: auto` and `trusted-branches`, see `verify/README.md`). |
+| `--interview {required,optional}` | Both modes. `required` (default): only an attestation of an interview satisfies the check. `optional`: a skip record (status `INTERVIEW_SKIPPED_BY_HUMAN`) does too, and the report says which was found (`records that the interview was skipped`, `is covered by a skip record`, `(interview skipped)` for a merge parent). Under `required` a skip record is evidence of nothing: the commit that carries it is an ordinary empty commit, and a failure that found only a skip record says so and ends in `this check requires an interview`. Under `optional`, head mode takes the first acceptable evidence in lookup order (the tip, notes, the merge rule, the log), preferring an interview within the notes and within the log; history mode judges interviews first, counts each reviewed commit once, and reports `N with the interview skipped`. A `cat_sort_uniq`-merged note that contains the skip status is read as a skip record only. A skip record is never reported as malformed for being one, and never as an interview (gsa-core §5.2). |
 | `--audit [COMMIT]` | Re-hash the local transcript for the attestation covering `COMMIT` (default `HEAD`) against `Signoff-Transcript-Digest` over the first `Signoff-Transcript-Bytes` bytes. The transcript is resolved from the harness id and conversation id, or from `GIT_SIGNOFF_TRANSCRIPT_FILE`. A merge commit that no attestation covers by commit or tree is audited through a parent only when it is a clean merge and exactly one parent is an attestation commit (never by parent position, as before `verify-v1.8`); the report then names the reviewed commit and says the other parent is not covered. Otherwise name the attestation commit. |
 | `--export PATH` | With `--audit`: write the audited byte snapshot to `PATH`. |
 | `--version` | Prints the pin (`verify-v1.8`). |
@@ -401,7 +437,8 @@ only the verdict; silent on network failure).
 
 Exit status: `0` pass, `1` fail (the reason is on stdout; a failed notes
 fetch is named so "attested but unreachable" is not mistaken for "never
-attested").
+attested"), `2` for an argument the command line does not know, such as an
+`--interview` value other than the two words.
 
 | Variable | Effect |
 |---|---|
@@ -411,9 +448,13 @@ attested").
 | `CODEX_HOME`, `HOME` | Transcript resolution for `--audit`. |
 
 Composite action inputs (`verify/action.yml`): `mode` (`auto` = `head` on
-`pull_request`, else `history`), `target`, `require`.
+every event since `verify-v1.5`), `target`, `require`, `scan-refs`, `base`,
+`trusted-branches`, and `interview` (passed to `--interview`; default
+`required`). They are described in [`verify/README.md`](../verify/README.md).
 
 Tests: `scripts/tests/test_verify_signoff.py`,
+`scripts/tests/test_skip_interview.py`,
+`scripts/tests/test_verify_action.py`,
 `scripts/tests/test_conformance_vectors.py`.
 
 ---

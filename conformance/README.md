@@ -16,6 +16,9 @@ synthetic examples:
 | `valid-profile-digest.txt` | production attestation `[SIGNOFF daf4939]` | repo-local profile provenance (`interview=…/sha256:…`, §2.3), repeated tradeoffs/risks |
 | `valid-no-transcript-digest.txt` | synthetic | downgraded status with `unavailable` digest/bytes (§2.2) |
 | `valid-note-cat-sort-uniq.txt` | the two production payloads merged via `cat_sort_uniq` (§2.5) | repeated-key-aware parsing of merged note blobs |
+| `valid-interview-skipped.txt` | written by the reference producer (`attest.py commit --skip-interview`) in a scratch repository | a skip record (§2.2, since gsa-core 3.9.0): status `INTERVIEW_SKIPPED_BY_HUMAN`, a transcript digest, no `Signoff-Tradeoff` or `Signoff-Risk`, `interview=skipped`, the human's reason as the paragraph |
+| `valid-interview-skipped-no-transcript.txt` | same producer, no transcript, `--ack-no-transcript` | a skip record with `unavailable` digest and bytes: the status does not change with the transcript outcome (§2.2) |
+| `valid-note-cat-sort-uniq-skip-and-interview.txt` | the skip record above and the interview attestation later written on top of it, as two notes on their shared tree merged by `git notes merge -s cat_sort_uniq` | a merged blob that contains the skip status is a skip record and nothing more (§5.2) |
 | `invalid-missing-spec-version.txt` | real pre-spec attestation `[SIGNOFF 1fb5e3b]` | missing required trailer |
 | `invalid-wrong-spec-version.txt` | synthetic | spec-version value outside 1.0 (declared-version enforcement) |
 | `invalid-missing-verified-by.txt` | synthetic | missing `Signoff-Verified-By` — the accountability field is required (§2.1) |
@@ -24,16 +27,28 @@ synthetic examples:
 | `invalid-status.txt` | synthetic | status outside the §2.2 enum |
 | `invalid-status-digest-mismatch.txt` | synthetic | `VERIFIED_BY_HUMAN` with `unavailable` digest (§2.2 cross-field enforcement) |
 | `invalid-missing-transcript-digest.txt` | synthetic | `VERIFIED_BY_HUMAN` with omitted transcript digest (§2.2 enforcement) |
+| `invalid-interview-skipped-missing-digest.txt` | the no-transcript skip record with its two transcript trailers removed | a skip record states its transcript outcome like any attestation (§2.2 cross-field rule) |
 | `invalid-duplicate-reviewed-tree-sha.txt` | synthetic | a second `Signoff-Reviewed-Tree-SHA` following a trade-off — the shape a line break inside free text produces; one attestation carries each single-valued trailer exactly once (§2.3), so this must not anchor either tree |
 
 Scope notes:
 
 - Every vector is **one attestation payload** (a commit message or one note
-  block) and is judged under the §2.3 single-valued rule, except
-  `valid-note-cat-sort-uniq.txt`, flagged `merged_note` in `expected.json`:
-  a `cat_sort_uniq`-merged note blob whose constituent attestations cannot be
-  recovered, judged under the merge-aware rules of §5.1 (and, per §5.1,
-  usable to anchor only the object the note is attached to).
+  block) and is judged under the §2.3 single-valued rule, except the two
+  `valid-note-cat-sort-uniq*.txt` vectors, flagged `merged_note` in
+  `expected.json`: a `cat_sort_uniq`-merged note blob whose constituent
+  attestations cannot be recovered, judged under the merge-aware rules of
+  §5.1 (and, per §5.1, usable to anchor only the object the note is attached
+  to).
+- **Skip records (§2.2, §5.2, since gsa-core 3.9.0).** A vector flagged
+  `skip_record` in `expected.json` is valid, and a conforming verifier
+  reports it as a record that the interview was skipped: never as malformed,
+  and never as an interview. Whether it *satisfies a check* is the verifier
+  operator's configuration (§5.2: not unless explicitly configured) and
+  cannot be read from a payload, so no vector states it. The reference
+  suite's `scripts/tests/test_skip_interview.py` is the executable statement
+  of that policy. A verifier written against gsa-core 3.8 rejects these
+  vectors for their status, which is the safe reading of a status it does
+  not know.
 
 - These vectors cover **structural validation and trailer parsing** —
   what a verifier can decide from a payload alone. Anchoring checks

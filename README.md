@@ -89,7 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v11/ini
 The script automatically:
 1. Detects your repo, branch, and stack (suggests science or general software profile).
 2. Vendors the `/git-signoff` skill into `.claude/skills/git-signoff/` and/or `.agents/skills/git-signoff` (cross-client convention, auto-detected from repository markers, or explicitly chosen via `--skill-target {auto,claude,agents,both}`) — committed with your repo, it loads for every collaborator, across Claude Code, Antigravity, Codex, Cursor, and other agent harnesses alike, with nothing account-scoped to install.
-3. Scaffolds `.github/workflows/git-signoff.yml` and `.git-signoff/profile.md`.
+3. Scaffolds `.github/workflows/git-signoff.yml` and `.git-signoff/profile.md`, and asks whether a signoff may [skip the interview](#signing-off-without-the-interview) here (`--interview optional` or `--interview required`).
 4. Injects the **attested by humans** badge into your `README.md`.
 5. Automates GitHub Ruleset protection (via `gh` CLI or a 1-click settings link).
 6. Creates feature branch `git-signoff/init` with your scaffolded setup ready for you to run `/git-signoff` and merge.
@@ -117,6 +117,46 @@ AI: ✅ Attestation commit [SIGNOFF a1b2c3d] created! Your badge is green.
 2. **Open the PR** — review the diff as usual (when the branch's commits are well-structured, reading them one at a time shows what changed when and why far better than one squashed diff); the `verify-signoff` check runs red until the branch ends in a valid attestation. Attest *after* the diff is final and the branch is up to date with its target: the attestation covers the code as it was reviewed, so pushing further work after it turns the check red again (just re-run `/git-signoff`). Updating the branch from its target afterwards keeps the pull-request check green, but a squash or rebase merge then lands a tree no interview covered: re-run `/git-signoff` first ([merge strategies](verify/README.md#supported-merge-strategies)).
 3. **Run** — from the branch you want to merge, type `/git-signoff`; or, from wherever you sit (typically the integration branch), `/git-signoff <branch>` — the attestation is pushed to that branch and your checkout is not touched. With no branch named on the integration branch, the agent lists the branches awaiting review for you to pick. (Adaptive default auto-selects intensity from the diff; `--deep` for skeptical rigor, `--quick` for low-risk diffs subject to safety clamps.)
 4. **Answer, confirm, merge** — respond in your own words, acknowledge the named trade-offs and risks, confirm your email. The attestation commit and note are created and pushed with your branch; when `verify-signoff` turns green, merge as usual.
+
+## Signing off without the interview
+
+Sometimes you know the change and do not want the questions. Say so:
+`/git-signoff --skip-interview`, or "skip the interview" at any point, also in
+the middle of one. The agent asks nothing further. You confirm your email and
+it writes a **skip record**, which is the same empty commit and note with a
+different status:
+
+```text
+[SIGNOFF <short-sha>]: interview skipped, human accountability recorded
+
+Signoff-Status: INTERVIEW_SKIPPED_BY_HUMAN
+Signoff-Reviewed-Commit-SHA: ...
+Signoff-Verified-By: you@example.com
+```
+
+A skip record says who took responsibility for exactly which commit, and that
+nobody was interviewed about it. It makes no claim about understanding, and it
+carries no trade-offs or risks, because none were examined. You may give a
+reason in a sentence; it is stored with the record.
+
+- **It is your decision, never the agent's.** The skill forbids the agent to
+  raise, suggest or infer a skip. It records one only when you ask for it.
+- **The check decides whether it counts.** A workflow accepts skip records
+  only where it passes `interview: optional` to the verify step, and its log
+  then says `records that the interview was skipped` where an interview says
+  `is a valid attestation`. A workflow that says nothing requires the
+  interview. The initializer asks which you want and writes the answer into
+  the workflow; a team that wants every signoff interviewed answers
+  `required`, and `/git-signoff --skip-interview` is then refused on that
+  repository before anything is written.
+- **It does not close the door.** Run `/git-signoff` on the same branch later
+  and the interview is recorded on top of the skip record.
+
+One badge covers both settings, so the workflow file says what a green badge
+means on a given repository. With `interview: optional` it means that every
+merged change carries a named person's signoff, interviewed or not. The setting
+is a line in a workflow file: protect that file as you protect the rest of
+your CI ([details](verify/README.md#interview-policy)).
 
 ---
 
@@ -277,6 +317,11 @@ Signoff-Verified-By: you@example.com
 Signoff-Agent: harness=claude-code/2.x model=... reasoning=... interview=standard/software-general
 ```
 
+`Signoff-Status` takes one of three values: `VERIFIED_BY_HUMAN`,
+`VERIFIED_BY_HUMAN_NO_TRANSCRIPT_DIGEST` (the interview was held and its
+transcript could not be hashed), and `INTERVIEW_SKIPPED_BY_HUMAN` (no
+interview: a [skip record](#signing-off-without-the-interview)).
+
 Verification survives squash merges via the reviewed **tree SHA** and the
 notes mirror — lookup order in [gsa-core.md §5](skills/git-signoff/specs/gsa-core.md).
 
@@ -300,6 +345,8 @@ jobs:
         with:
           fetch-depth: 0   # full history — attestations live in it
       - uses: jerrylin96/git-signoff/verify@verify-v1.8
+        # with:
+        #   interview: optional   # also pass a recorded skip of the interview (default: required)
 ```
 
 Supports standard merge strategies: **2-parent merges**, both pull-request merges and *Update branch* (`head` mode verifies the clean merge tree and that each parent is attested as a commit or already on the base branch), **fast-forward merges** (`head` mode), **squash merges** (`history` mode; in `head` mode when base is unchanged), and **rebase merges** (`history` mode; in `head` mode, re-run `/git-signoff` after rebase). Enforce strictly with preconfigured [`ruleset.json`](verify/ruleset.json). Full setup & badge markdown: [`verify/`](verify/README.md).

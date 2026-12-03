@@ -28,6 +28,13 @@ exclusive. Practice accepts the existing `--quick`/`--deep` intensity rules;
 explanation has no interview tier, so reject those combinations and let the
 human request explanation depth conversationally.
 
+`/git-signoff --skip-interview [branch]` is the human's request to sign off
+without an interview. It runs Section 1 steps 1 and 5 and then **Section 4**
+in place of Sections 2 and 3, and combines with none of the other flags. Read
+Section 4 before acting on any request to skip, shorten or stop an interview:
+it is the only way an attestation is written without one, and it is never
+yours to start.
+
 ### 1. Context & Range Resolution
 
 Every mechanical step of an attestation is done by the helper shipped in this folder, `attest.py` (standard-library Python 3.10+, no install). The agent never computes a digest, derives a status, formats a trailer, or merges notes — it conducts the interview and invokes the helper. The sibling `verify_signoff.py` is the same verifier CI runs; the helper imports it to self-check every attestation it writes, and it gives adopters a local `--audit`.
@@ -288,6 +295,91 @@ real interview; running another real prepare does not clear that condition.
 
 In HEAD mode the branch is pushed by the agent/human as before (`git push`); the helper pushes only `refs/notes/signoff`. In target mode the helper pushes the attestation to `origin/<target>` itself (that is the point of it) and never updates a local branch; the reviewer's local copy, if any, fast-forwards on their next pull.
 
+### 4. Signing off without the interview
+
+The interview is the human's to decline. A human who asks to sign off without
+it gets a **skip record**: the same empty commit and notes, with the status
+`INTERVIEW_SKIPPED_BY_HUMAN`. It says who took responsibility for which commit
+and that nobody was interviewed about it. It is not a weaker interview, and
+nothing in it claims that anything was understood or examined.
+
+**Whose decision.** Only the human's, in their own words, in this
+conversation: the `--skip-interview` modifier, or a plain request such as
+"skip the interview" or "sign off without the questions", before an interview
+or in the middle of one.
+
+- Never raise it yourself. Not at the start, not because the change looks
+  small or is documentation only, not because the answers are slow, short or
+  wrong, not to end a stalled interview. `--quick` is the answer to a small
+  change; remediation is the answer to a weak one.
+- Do not read it into something else. "LGTM", "just attest it", "I'm sure
+  it's fine", an impatient tone, or silence are not a request to skip. When
+  the human asks to stop, or to be attested without finishing, say that an
+  interview attestation needs the interview and that a skip record is the only
+  thing that can be written without one, and ask which they want. Then do
+  what they say.
+- Do not argue with it. Once they have asked, do not bargain, repeat the
+  request back as a warning, or ask them to reconsider. Say once what is
+  recorded (steps 2 and 3) and proceed. Answer "can I skip this?" truthfully.
+- Do not undo it either. A request to skip is not a request for a shorter
+  interview: ask no probe and give no assessment of the diff unless they ask
+  for one.
+
+**Steps.**
+
+1. **Prepare** exactly as in Section 1 step 1 (`prepare`, or `prepare
+   --target <branch>`) and keep the `marker` (step 5). The record names one
+   commit and one tree like any attestation. Tell the human which commit and
+   range it covers (`reviewed_commit_sha`, the reference, `shortstat`).
+   Profile, intensity and science signals do not apply: nothing is
+   interviewed.
+2. **Propose the email** as in Section 3 step 1. Their confirmation of it is
+   the whole of the accountability step here.
+3. **Dry run**, with `--skip-interview` in place of `--level`, and no
+   `--tradeoff` or `--risk` (the helper refuses them, exit 2: they are what
+   an interview finds):
+   ```bash
+   python3 .claude/skills/git-signoff/attest.py commit --dry-run \
+     --email <proposed-email> --skip-interview \
+     --summary "<the human's reason, in their words, if they gave one>"
+   ```
+   Show the printed message. Say, once and plainly: the status records that
+   the interview was skipped, under their email; and whether this
+   repository's check accepts that. It does only where
+   `.github/workflows/git-signoff.yml` passes `interview: optional` to the
+   verify step; a workflow that does not say so rejects the record, and they
+   should know before it is written. Leave `--summary` out when they gave no
+   reason. Never write one for them.
+4. **Approval, marker, commit.** On their explicit approval of the message and
+   the email, emit the approval marker as in Section 3 step 3, then run the
+   same command without `--dry-run`. `--ack-no-transcript`, the escrow option
+   and the exit codes are those of Section 3 steps 2, 4 and 5; without a
+   transcript the status is still `INTERVIEW_SKIPPED_BY_HUMAN` and the digest
+   is `unavailable`. In HEAD mode, push the branch as after any attestation.
+
+**Refusals, reported verbatim and never worked around:**
+
+- Exit 2, "this repository requires the interview": `.git-signoff/config.json`
+  says `"interview": "required"`. Tell the human and offer the interview. Do
+  not edit the config or the workflow to get past it; changing that policy is
+  a change to the repository, made and reviewed like any other.
+- Exit 3, "already records that the interview was skipped": the tip is a skip
+  record already. There is nothing to add.
+- A practice session cannot end in a skip record any more than in an
+  attestation: the fresh-conversation rule above applies.
+
+**An interview that was started and not finished** is not an interview. If the
+human asks to skip partway through, the record is a skip record: no level, no
+trade-offs or risks from the part that was run, and no `--level` for "as far as
+we got". The transcript digest covers the whole conversation, including that
+part.
+
+**Afterwards.** A skip record does not close the door. `/git-signoff` on the
+same branch later runs the real interview from Section 1: `prepare` reports
+that the tip is a skip record, and the attestation is written on top of it. In
+your report, call it a skip record. It is not a review, a verification, or an
+attestation of understanding, and must not be described as one.
+
 #### What the helper writes
 
 Trailers in this order (schema and field rules: [specs/gsa-core.md](specs/gsa-core.md) §2.1–§2.3), every value on one line — the helper refuses (exit 2) a line break in a trade-off, risk, or email, and a summary line that begins with `Signoff-`:
@@ -309,13 +401,13 @@ Signoff-Verified-By: <confirmed email>
 Signoff-Agent: harness=<HARNESS_ID>/<version|N/A> model=<model|unavailable> reasoning=<level|N/A> interview=<intensity-level>/<profile-id>[/sha256:<profile-digest>]
 ```
 
-*Status is derived strictly from transcript availability — never set manually.* `Signoff-Agent` provenance is sourced deterministically where the harness exposes it (Claude Code: `CLAUDE_CODE_VERSION`, `CLAUDE_EFFORT`; model from `ANTHROPIC_MODEL`, else the last `"model"` field of the same snapshot bytes as the digest); pass `--model <id>` with your self-reported model identifier so it is used when no deterministic source has one. The `/sha256:<profile-digest>` segment appears only for file-sourced profiles.
+*Status is derived strictly from transcript availability — never set manually.* A skip record (Section 4) differs in four places: the subject reads `interview skipped, human accountability recorded`, `Signoff-Status` is `INTERVIEW_SKIPPED_BY_HUMAN` with or without a transcript digest, `Signoff-Tradeoff` and `Signoff-Risk` are absent (`none` would read as a finding), and `Signoff-Agent` ends in `interview=skipped`. The helper writes that status only for `--skip-interview` and never derives it. `Signoff-Agent` provenance is sourced deterministically where the harness exposes it (Claude Code: `CLAUDE_CODE_VERSION`, `CLAUDE_EFFORT`; model from `ANTHROPIC_MODEL`, else the last `"model"` field of the same snapshot bytes as the digest); pass `--model <id>` with your self-reported model identifier so it is used when no deterministic source has one. The `/sha256:<profile-digest>` segment appears only for file-sourced profiles.
 
 ---
 
 ## Verification & Debugging
 
-- `python3 .claude/skills/git-signoff/verify_signoff.py --mode head` — the PR-gate check CI runs, locally, on the attestation tip.
+- `python3 .claude/skills/git-signoff/verify_signoff.py --mode head` — the PR-gate check CI runs, locally, on the attestation tip. It requires an interview unless told otherwise: add `--interview optional` to check as a workflow with `interview: optional` does, where a skip record passes and is reported as one.
 - `python3 .claude/skills/git-signoff/verify_signoff.py --audit HEAD [--export snapshot.jsonl]` — re-hash the local transcript against the trailers (`GIT_SIGNOFF_TRANSCRIPT_FILE=<file>` to audit an exported snapshot).
 - `attest.py prepare` in a scratch branch shows the resolved transcript adapter and whether its file is readable before an interview starts; `GIT_SIGNOFF_TRANSCRIPT_FILE=/path/to/transcript` overrides every harness adapter.
 - Wrong-file demonstration: point `GIT_SIGNOFF_TRANSCRIPT_FILE` at any transcript that does not contain this conversation's marker — `commit` exits 4 naming the file, its size, and the expected marker; nothing is committed.
@@ -330,3 +422,4 @@ Mode modifiers select learning; intensity modifiers select the named interview-i
 - `/git-signoff`: **adaptive** intensity (default) — dynamically auto-selects Tier 0 (`cursory`), Tier 1 (`standard`), or Tier 2 (`skeptical`) based on range diff impact and blast radius heuristics.
 - `/git-signoff --quick`: **cursory** intensity (Tier 0) — subject to the 4-row safety clamp (rows evaluated in order): permitted on small routine code (≤200 LoC, ≤5 files) or small docs (<50 LoC, ≤2 files); strictly blocked and auto-escalated to Tier 1 for docs-only blast radius (≥50 LoC or >2 files), or to Tier 2 for executable blast radius (>5 files or >200 lines) or any Canonical Tier 2 trigger (`auth/`, `crypto/`, `permissions/`, `migrations/`, `schema.sql`, `ALTER TABLE`, `proto`, `OpenAPI`, scientific computation) except on docs-only diffs.
 - `/git-signoff --deep`: **skeptical** intensity (Tier 2) — unconditionally enforces skeptical rigor (8+ probes, scaled by `components` for expansive ranges), multiple probes per axis, and prediction challenges.
+- `/git-signoff --skip-interview [branch]`: no interview. Writes a skip record (`INTERVIEW_SKIPPED_BY_HUMAN`) under the human's confirmed email, per Section 4. Only ever on the human's own request; refused where the repository's config requires the interview; combines with no other modifier.

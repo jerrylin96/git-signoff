@@ -48,6 +48,8 @@ jobs:
         with:
           fetch-depth: 0   # full history — attestations live in it
       - uses: jerrylin96/git-signoff/verify@verify-v1.8
+        # with:
+        #   interview: optional   # also pass a recorded skip of the interview (default: required)
 ```
 
 **2.** (Recommended) Enforce signoff before merge with the preconfigured GitHub Ruleset:
@@ -105,6 +107,12 @@ unavailable, and can be turned off with `GIT_SIGNOFF_NO_UPDATE_CHECK=1`.
 >   merged into a base that has advanced) no longer passes: run `/git-signoff`
 >   on the updated branch.
 > - An attestation commit with a second parent is rejected.
+>
+> `verify-v1.8` also adds the `interview` input (see *Interview policy*
+> below). A workflow that does not set it keeps requiring an interview, so
+> nothing changes for an existing workflow; a third status,
+> `INTERVIEW_SKIPPED_BY_HUMAN`, is reported and accepted only under
+> `interview: optional`. Earlier pins reject that status as malformed.
 >
 > `verify-v1.8` also enforces single-valued `Signoff-Transcript-Escrow`
 > locators and exposes clean two-parent merge parent resolution
@@ -265,6 +273,57 @@ the branch held before that commit. To verify a merge commit there, set
 receives GitHub pull-request merges. Every verdict is relative to the base at
 the time of the run.
 
+### Interview policy
+
+`interview: required` is the default, and what a workflow that does not
+mention the input gets: only an attestation of an interview satisfies the
+check. `interview: optional` also accepts a **skip record**, an attestation
+whose status is `INTERVIEW_SKIPPED_BY_HUMAN`. `/git-signoff --skip-interview`
+writes one when a person asks to sign off without the interview: it names
+them, the commit and the tree, and says that nobody was interviewed
+([gsa-core §2.2 and §5.2](../skills/git-signoff/specs/gsa-core.md)).
+
+- **Same lookup, different word in the log.** A skip record is found and
+  anchored like any attestation (as a commit, by tree, as a merge parent).
+  Under `optional` the log says which kind passed: `records that the
+  interview was skipped` or `is covered by a skip record` where an interview
+  says `is a valid attestation` or `attested via`, and `(interview skipped)`
+  where a merge parent's interview says `(attested)`.
+- **Under `required` a skip record is evidence of nothing.** The commit that
+  carries it is an ordinary empty commit. The failure names what was found,
+  `… records that the interview was skipped for <sha>; this check requires an
+  interview`, and running `/git-signoff` on the branch records the interview
+  on top of the skip record.
+- **A skip does not hide an interview.** Where both cover the same commit,
+  `required` finds the interview, and history mode counts the commit once,
+  as interviewed. History mode counts skip records toward `require` only
+  under `optional`, and its first line says how many of each it found. One
+  case fails closed: a note that Git merged line by line (`cat_sort_uniq`)
+  out of a skip record and an interview cannot say which line belonged to
+  which, and is read as a skip record only. The attestation commit that the
+  note mirrors still counts.
+- **Only this input decides.** The `"interview"` key that `init.py` writes to
+  `.git-signoff/config.json` is read by `attest.py`, which refuses to write a
+  skip record where it says `required`. That is early word for the person
+  signing off. The check does not read the file, so editing it loosens
+  nothing.
+- **The workflow file is the policy, and a pull request can edit it.** On
+  `pull_request` GitHub runs the workflow as the pull request has it, so a
+  pull request that changes `interview: required` to `optional` is checked
+  under `optional`. The same is true of every line of every workflow (the
+  edit could as well delete the check), and the edit is in the diff a
+  reviewer sees. Where the policy has to hold against the people who open
+  pull requests, require someone else's review of `.github/workflows/` (a
+  `CODEOWNERS` entry together with *Require review from Code Owners*), or,
+  where your GitHub plan offers it, require the workflow from an
+  organization ruleset, which runs a copy the pull request cannot touch.
+  `pull_request_target` also runs the base branch's copy, but it is not a
+  drop-in replacement: it checks out the base branch unless told otherwise,
+  the action reads no trusted base from that event, and its token is more
+  privileged.
+- A value other than the two words fails the check (exit 2). An unset
+  variable is not read as either.
+
 ### Supported Merge Strategies
 
 `verify_signoff.py` supports standard Git / GitHub merge workflows:
@@ -295,6 +354,7 @@ Override with inputs:
           scan-refs: auto    # head mode: auto | none | explicit refs (see above)
           base: auto         # head mode: auto | none | a revision (see Trusted base)
           trusted-branches: develop release/*   # head mode: branches besides the default that only change through this check
+          interview: optional   # required (default) | optional: also accept a recorded skip (see Interview policy)
 ```
 
 The verifier is a single stdlib-only Python file
@@ -374,6 +434,12 @@ own words, acknowledged its named trade-offs and risks, and accepted
 accountability — and the record of that survives in git, tamper-evident.
 It does **not** mean the code is correct; it means a named human
 understands it. That is exactly the claim, no more.
+
+That is the claim under `interview: required`, the default. Under `interview:
+optional` green means that a named human signed off on this code, by
+interview or by a recorded decision to skip it. The check's log and each
+attestation's `Signoff-Status` say which, and `--mode history` reports how
+many of each a branch carries.
 
 Two enforcement caveats. First, the check is advisory until you enforce
 it on your default branch via branch protection or by importing

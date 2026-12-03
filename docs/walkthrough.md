@@ -208,7 +208,48 @@ published, and only then pushed under a lease on the reviewed tip. Had the
 author pushed during the interview, that push would have been rejected, the
 branch left alone, and the already-published notes named in the message.
 
-## 9. Clean up
+## 9. Signing off without the interview
+
+The initializer in §1 ran without prompts on a first install, so the workflow
+it wrote passes `interview: optional` and `.git-signoff/config.json` says the
+same: a person may ask to sign off without the interview, and the decision is
+recorded. On a small branch that looks like this. There is no `--level` and
+no trade-off or risk, and the marker works as before:
+
+```bash
+cd "$WORK/adopter"
+git checkout -q -b readme-line main
+echo 'A scratch repository.' >> README.md && git commit -qam 'readme: say what this is'
+A=.claude/skills/git-signoff/attest.py; V=.claude/skills/git-signoff/verify_signoff.py
+python3 $A prepare --reference main >/dev/null
+M=$(python3 $A marker --reference main)
+printf '{"role":"user","content":"skip the interview"}\nagent: %s\n' "$M" > "$WORK/skip.jsonl"
+GIT_SIGNOFF_TRANSCRIPT_FILE="$WORK/skip.jsonl" python3 $A commit --email you@example.com --skip-interview \
+  --summary "One sentence in the README."      # status: INTERVIEW_SKIPPED_BY_HUMAN
+git log --oneline -1                           # [SIGNOFF <sha>]: interview skipped, human accountability recorded
+python3 $V --mode head; echo "exit=$?"         # FAIL: <sha> records that the interview was skipped for <sha>; this check requires an interview  exit=1
+python3 $V --mode head --interview optional    # PASS: <sha> records that the interview was skipped for its parent <sha>
+```
+
+The first verifier run is what a workflow without `interview: optional` does
+with a skip record; the second is what the scaffolded workflow does. Either
+way the record is reported as what it is.
+
+The interview can still be held later. `prepare` accepts a tip that is a skip
+record and says so, and the attestation is written on top of it:
+
+```bash
+python3 $A prepare --reference main >/dev/null # warning: <sha> is a skip record: you@example.com skipped the interview for <sha>. ...
+M=$(python3 $A marker --reference main)
+printf '{"role":"user","content":"...interview..."}\nagent: %s\n' "$M" > "$WORK/later.jsonl"
+GIT_SIGNOFF_TRANSCRIPT_FILE="$WORK/later.jsonl" python3 $A commit --email you@example.com --level cursory
+python3 $V --mode head                         # PASS: <sha> is a valid attestation of its parent <sha>
+```
+
+A repository set up with `init.py --interview required` refuses the first
+`commit` above with exit 2, before anything is written.
+
+## 10. Clean up
 
 ```bash
 cd / && rm -rf "$WORK"

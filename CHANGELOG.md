@@ -5,7 +5,7 @@ the composite action (`verify-vX.Y`) and the initializer (`init-vN`) never
 move and are listed with the release that introduced them. Dates are the tag
 dates on `origin`.
 
-## Unreleased (`verify-v1.8`, `init-v11`, escrow spec 1.0.2)
+## Unreleased (`verify-v1.8`, `init-v11`, spec 3.9.0, escrow spec 1.0.2)
 
 - **Security:** closed a pull-request gate bypass in head mode's merge-commit
   rule, present since `verify-v1.2` (issue class: a merge-commit check that
@@ -54,6 +54,58 @@ dates on `origin`.
 - **Changed** the head-mode report for nested merges: a commit reached along
   several paths is written out once, and merges nested more than 100 deep
   fail with a line that says so.
+- **Added** signing off without the interview, as a recorded decision.
+  `/git-signoff --skip-interview` (or the same request in the person's own
+  words, at any point) writes a **skip record**: the usual empty commit and
+  notes with the new status `INTERVIEW_SKIPPED_BY_HUMAN`, the subject
+  `interview skipped, human accountability recorded`, no `Signoff-Tradeoff` or
+  `Signoff-Risk`, `interview=skipped` in `Signoff-Agent`, and the person's
+  reason, when they gave one, as the paragraph. It records who took
+  responsibility for which commit and that nobody was interviewed; it claims
+  nothing about understanding. The pieces:
+  - `gsa-core.md` 3.9.0 defines the status (§2.1–§2.3, §4.1) and the rule for
+    verifiers (new §5.2): a skip record is a valid payload, is reported as a
+    skipped interview and never as an interview, and satisfies a check only
+    where the verifier was explicitly configured to accept it.
+    `Signoff-Spec-Version` stays `1.0`.
+  - `attest.py commit --skip-interview` writes the record. It replaces
+    `--level` and refuses `--level`, `--tradeoff` and `--risk` (exit 2). The
+    preparation record, the approval marker and `--ack-no-transcript` apply
+    as for any commit. It is refused (exit 2) where `.git-signoff/config.json`
+    says `"interview": "required"`, and (exit 3) on top of another skip
+    record. The helper never derives the status, and its self-check accepts a
+    skip record only for this flag.
+  - `verify_signoff.py --interview {required,optional}`, default `required`,
+    and the action input `interview` with the same default. Under `required` a
+    skip record is evidence of nothing and the failure says what was found;
+    under `optional` it passes and the report says `records that the
+    interview was skipped`. History mode counts a reviewed commit once, as
+    interviewed when it has both, and reports skip records separately.
+    `--audit` names the status.
+  - `init.py --interview {optional,required}` asks, and writes the answer to
+    the workflow and to the config. A first install defaults to `optional`;
+    running it over an existing install keeps what that workflow does, and a
+    workflow that does not mention the input requires the interview.
+  - An interview can follow a skip: `attest.py prepare` accepts a tip that is
+    a sound skip record, with a warning, and the attestation is written on
+    top of it. `attest.py targets` lists such a branch where the config
+    requires the interview.
+  - `SKILL.md` Section 4 has the procedure and the rule that the agent never
+    raises, suggests or infers a skip.
+  - Four conformance vectors (17 in total): two skip records written by the
+    reference producer, a `cat_sort_uniq`-merged note that holds a skip record
+    and an interview, and a skip record without its transcript outcome. The
+    in-toto mapping draft (0.1.2) omits `tradeoffs` and `risks` for a skip
+    record.
+- **Behavior notes** for the skip record. A workflow that does not set
+  `interview` behaves as before. Pins before `verify-v1.8` reject the new
+  status as malformed, which fails closed; a branch that ends in a skip record
+  needs `verify-v1.8` with `interview: optional`, or an interview on top. The
+  policy is a line in the workflow file, which a pull request can edit like
+  any other line of it; `verify/README.md` ("Interview policy") says how to
+  protect it.
+- **Changed** the verify action's last step to read `require` from the
+  environment, like its other inputs, instead of from the script text.
 - **Changed** `verify_signoff.clean_merge_pr_parent` to `clean_merge_parents`,
   which returns both parents of a clean merge and ranks neither. Escrow
   recovery no longer picks a merge parent by position (it could hand back

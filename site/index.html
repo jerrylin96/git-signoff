@@ -589,6 +589,14 @@ jobs:
       <p style="margin-top:1.1rem">The verifier is a single dependency-free
       Python file — copy it into any CI system. Details:
       <a href="https://github.com/jerrylin96/git-signoff/tree/main/verify">verify/</a>.</p>
+      <p>The interview is yours to decline. Ask for
+      <code class="inline">/git-signoff --skip-interview</code> and the record says
+      exactly that: who signed off, on which commit, and that nobody was
+      interviewed about it. The agent never suggests it. The check accepts
+      such a record only where the workflow passes
+      <code class="inline">interview: optional</code> to the verify step, and
+      then reports it as a skipped interview; a workflow that says nothing
+      requires the interview.</p>
     </div>
   </div>
 </section>

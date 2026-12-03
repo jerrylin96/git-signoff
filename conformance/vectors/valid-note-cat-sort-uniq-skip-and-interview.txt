@@ -1,0 +1,24 @@
+Formatting-only change to a generated table; I checked the rendered output myself.
+Signoff-Agent: harness=generic-file/N/A model=unavailable reasoning=N/A interview=cursory/software-general
+Signoff-Agent: harness=generic-file/N/A model=unavailable reasoning=N/A interview=skipped
+Signoff-Base-SHA: dca6c26cc18bfee027bea019d6bd0e5ae2fdc0c8
+Signoff-Conversation-ID: unavailable
+Signoff-Harness-ID: generic-file
+Signoff-Reviewed-Commit-SHA: 8b447dbb5d13c665d0add1b71d283655b1c7be88
+Signoff-Reviewed-Commit-SHA: a4915b980c490fe890d84ab166899f47314f342d
+Signoff-Reviewed-Tree-SHA: 30242b2452d7f141d6fe7744cf0e6caf08c6d2dd
+Signoff-Risk: a consumer that compares the table as text sees a difference
+Signoff-Spec-Version: 1.0
+Signoff-Status: INTERVIEW_SKIPPED_BY_HUMAN
+Signoff-Status: VERIFIED_BY_HUMAN
+Signoff-Timestamp: 2026-12-03T19:50:48Z
+Signoff-Timestamp: 2026-12-03T19:50:49Z
+Signoff-Tradeoff: none
+Signoff-Transcript-Bytes: 265
+Signoff-Transcript-Bytes: 282
+Signoff-Transcript-Digest: sha256:1ef6a0545b07aa87d540fa965ba233189b89c596a51f76861ee903b1a6ec01da
+Signoff-Transcript-Digest: sha256:b7395a8e713b24753bad7b3d93bab924713c87c8261cb211469b04f49341a50f
+Signoff-Verified-By: reviewer@example.org
+Signoff-Verified-By: second@example.org
+[SIGNOFF 8b447db]: interview skipped, human accountability recorded
+[SIGNOFF a4915b9]: human comprehension and risk attestation
