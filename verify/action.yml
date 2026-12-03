@@ -10,8 +10,8 @@ inputs:
   mode:
     description: >-
       'head' (the target commit must be attested: an attestation at the tip,
-      a clean merge whose parents are each attested or already part of the
-      base, or — for a squash or rebase merge — the reviewed
+      a clean merge whose parents are each attested as a commit or already
+      part of the base, or — for a squash or rebase merge — the reviewed
       tree via a note or via the merged pull request's head), 'history' (the
       ref's history must carry valid attestations), or 'auto' (head on every
       event since verify-v1.5; before, history on push).
@@ -37,14 +37,17 @@ inputs:
   base:
     description: >-
       Head mode: history that needs no attestation of its own. A merge commit
-      passes when each parent is attested or already part of it. 'auto'
-      (default) reads it from the event: the pull request's target branch on
-      pull_request, the merge group's base on merge_group, the branch tip
-      before the push on push. Only a trusted branch (the default branch, or
-      one listed in trusted-branches) is used that way; a push to, or a pull
-      request into, any other branch is checked against the default branch.
-      'none' trusts nothing, which is also what 'auto' means on every other
-      event. Any other value is passed to --base as a revision.
+      passes when each parent is attested as a commit or already part of it.
+      'auto' (default) reads it from the event: the target branch as GitHub
+      merged the pull request on pull_request, the branch a merge group is
+      queued for on merge_group, the branch tip before the push on push. Only
+      a trusted branch (the default branch, or one listed in trusted-branches)
+      is used that way; a pull request into any other branch, and a push or a
+      manual run on any other branch or on a tag, is checked against the
+      default branch. 'none' trusts nothing, which is also what 'auto' means
+      where no event says what a trusted branch held before (schedule, a
+      manual run on a trusted branch). Any other value is passed to --base as
+      a revision.
     default: 'auto'
   trusted-branches:
     description: >-
@@ -84,9 +87,12 @@ runs:
         BASE_INPUT: ${{ inputs.base }}
         TRUSTED_BRANCHES: ${{ inputs.trusted-branches }}
         MODE: ${{ steps.resolve.outputs.mode }}
-        PUSH_BEFORE: ${{ github.event.before }}
+        TARGET: ${{ steps.resolve.outputs.target }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        PUSH_BEFORE: ${{ github.event.before }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
       run: |
         # The base is the history a merge may bring in without an attestation
         # (verify_signoff.py --base). Parent order cannot supply it: a
@@ -98,6 +104,8 @@ runs:
         # the moment its author merges the default branch into it, and a
         # verdict relative to it would stay on the commit when the pull request
         # is pointed at another branch (GitHub does not run the check again).
+        # So a ref that is not a trusted branch is judged against the default
+        # branch, as a pull request from it into the default branch would be.
         #
         # Whether GitHub protects a branch is not asked: GITHUB_REF_PROTECTED
         # is true under any rule at all, such as an organization-wide one over
@@ -130,41 +138,70 @@ runs:
               BASE="refs/remotes/origin/$1"
               WHY="$2"
               ;;
-            *) WHY="none: origin is not $GITHUB_REPOSITORY, so its branches are not this repository's" ;;
+            *) WHY="origin is not $GITHUB_REPOSITORY, so its branches are not this repository's" ;;
           esac
         }
         BASE=""
-        WHY="none: both parents of a merge must be attested"
+        WHY="both parents of a merge must be attested"
         if [ "$MODE" = head ]; then
           case "$BASE_INPUT" in
             auto)
               case "$GITHUB_EVENT_NAME" in
                 pull_request)
-                  if trusted "$GITHUB_BASE_REF"; then
-                    branch_tip "$GITHUB_BASE_REF" "the pull request's target branch"
-                  else
+                  if ! trusted "$GITHUB_BASE_REF"; then
                     branch_tip "$DEFAULT_BRANCH" "the default branch; the pull request's target $GITHUB_BASE_REF is not a trusted branch"
+                  elif [ -n "$PR_HEAD_SHA" ] && [ "$(git rev-parse -q --verify "$GITHUB_SHA^2" 2>/dev/null)" = "$PR_HEAD_SHA" ]; then
+                    # GITHUB_SHA is GitHub's test merge of the target branch
+                    # and the head. Its first parent is the target branch as
+                    # this event saw it, by commit ID: a run that starts after
+                    # the pull request merged still gets the tip from before
+                    # the merge, where the branch as fetched would hold the
+                    # head by then and could not tell the two sides apart.
+                    BASE=$(git rev-parse "$GITHUB_SHA^1")
+                    WHY="$GITHUB_BASE_REF as GitHub merged the pull request for this event"
+                  else
+                    # No test merge in this checkout (ref: the head commit).
+                    branch_tip "$GITHUB_BASE_REF" "the pull request's target branch"
                   fi
                   ;;
                 merge_group)
-                  BASE="$MERGE_GROUP_BASE"
-                  WHY="the merge group's base"
-                  ;;
-                push)
-                  if [ "$GITHUB_REF_TYPE" = branch ]; then
-                    if trusted "$GITHUB_REF_NAME"; then
-                      # A branch that did not exist before the push has no
-                      # earlier tip: GitHub sends all zeros.
-                      case "$PUSH_BEFORE" in
-                        *[!0]*)
-                          BASE="$PUSH_BEFORE"
-                          WHY="the tip of $GITHUB_REF_NAME before this push"
-                          ;;
-                      esac
-                    else
-                      branch_tip "$DEFAULT_BRANCH" "the default branch; $GITHUB_REF_NAME is not a trusted branch"
+                  # base_sha is the group's parent commit. For every group but
+                  # the first in the queue that is the group ahead of it, which
+                  # is not on the branch yet: as the base it would pass this
+                  # group over an unattested pull request ahead of it. So the
+                  # whole stack is judged against the branch. Once the branch
+                  # has taken the group in, the group's parent is on the branch
+                  # too, and is what still tells the two sides apart.
+                  QUEUE_BRANCH="${MERGE_GROUP_BASE_REF#refs/heads/}"
+                  if ! trusted "$QUEUE_BRANCH"; then
+                    branch_tip "$DEFAULT_BRANCH" "the default branch; the merge group's target $QUEUE_BRANCH is not a trusted branch"
+                  else
+                    branch_tip "$QUEUE_BRANCH" "$QUEUE_BRANCH, which the merge group is queued for"
+                    if [ -n "$BASE" ] && [ -n "$MERGE_GROUP_BASE" ] && git merge-base --is-ancestor "$TARGET" "$BASE" 2>/dev/null; then
+                      BASE="$MERGE_GROUP_BASE"
+                      WHY="the merge group's parent commit; $QUEUE_BRANCH already holds the group"
                     fi
                   fi
+                  ;;
+                push | workflow_dispatch)
+                  if [ "$GITHUB_REF_TYPE" != branch ]; then
+                    branch_tip "$DEFAULT_BRANCH" "the default branch; $GITHUB_REF_NAME is a $GITHUB_REF_TYPE"
+                  elif ! trusted "$GITHUB_REF_NAME"; then
+                    branch_tip "$DEFAULT_BRANCH" "the default branch; $GITHUB_REF_NAME is not a trusted branch"
+                  elif [ "$GITHUB_EVENT_NAME" = push ]; then
+                    # A branch that did not exist before the push has no
+                    # earlier tip: GitHub sends all zeros. What it holds beyond
+                    # the default branch is new.
+                    case "$PUSH_BEFORE" in
+                      *[!0]*)
+                        BASE="$PUSH_BEFORE"
+                        WHY="the tip of $GITHUB_REF_NAME before this push"
+                        ;;
+                      *) branch_tip "$DEFAULT_BRANCH" "the default branch; $GITHUB_REF_NAME did not exist before this push" ;;
+                    esac
+                  fi
+                  # A manual run on a trusted branch: like every other event,
+                  # it does not say what the branch held before.
                   ;;
               esac
               ;;
@@ -175,6 +212,9 @@ runs:
               ;;
           esac
           echo "trusted base: ${BASE:-none} ($WHY)"
+          if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+            echo "::warning::shallow checkout: head mode reads merge parents and the trusted base from history; use actions/checkout with fetch-depth: 0"
+          fi
         fi
         echo "base=$BASE" >> "$GITHUB_OUTPUT"
 

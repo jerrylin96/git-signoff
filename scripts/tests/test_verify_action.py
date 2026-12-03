@@ -196,6 +196,10 @@ def resolve_base(tmp_path, origin=f"https://github.com/{REPO}", cwd=None, files=
         "DEFAULT_BRANCH": "main",
         "PUSH_BEFORE": BEFORE,
         "MERGE_GROUP_BASE": "",
+        "MERGE_GROUP_BASE_REF": "",
+        "PR_HEAD_SHA": "",
+        "GITHUB_SHA": "",
+        "TARGET": "HEAD",
         **env,
     }
     script = step_script("verify/action.yml", BASE_STEP)
@@ -208,6 +212,12 @@ def resolve_base(tmp_path, origin=f"https://github.com/{REPO}", cwd=None, files=
 
 
 PULL_REQUEST = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF_NAME": "7/merge"}
+MERGE_GROUP = {
+    "GITHUB_EVENT_NAME": "merge_group",
+    "GITHUB_REF_NAME": "gh-readonly-queue/main/pr-7-abc",
+    "MERGE_GROUP_BASE_REF": "refs/heads/main",
+    "MERGE_GROUP_BASE": "2" * 40,
+}
 
 
 @pytest.mark.parametrize(
@@ -224,25 +234,37 @@ PULL_REQUEST = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF_NAME": "7/merge
         # pull request into any other branch: that branch is work in progress, so the default branch stands in
         ({**PULL_REQUEST, "GITHUB_BASE_REF": "someones-feature"}, "refs/remotes/origin/main"),
         ({**PULL_REQUEST, "GITHUB_BASE_REF": "develop", "TRUSTED_BRANCHES": "release/*"}, "refs/remotes/origin/main"),
-        # merge queue: the commit the group was built on
-        ({"GITHUB_EVENT_NAME": "merge_group", "MERGE_GROUP_BASE": "2" * 40, "GITHUB_REF_NAME": "gh-readonly-queue/main/pr-7"}, "2" * 40),
+        # merge queue: the branch the group is queued for, when that branch is trusted
+        (MERGE_GROUP, "refs/remotes/origin/main"),
+        (
+            {**MERGE_GROUP, "MERGE_GROUP_BASE_REF": "refs/heads/release/1", "TRUSTED_BRANCHES": "release/*"},
+            "refs/remotes/origin/release/1",
+        ),
+        ({**MERGE_GROUP, "MERGE_GROUP_BASE_REF": "refs/heads/develop"}, "refs/remotes/origin/main"),
+        ({**MERGE_GROUP, "MERGE_GROUP_BASE_REF": ""}, "refs/remotes/origin/main"),
         # push to the default branch, or to a branch the workflow calls trusted: what was there before the push
         ({}, BEFORE),
         ({"GITHUB_REF_NAME": "develop", "TRUSTED_BRANCHES": "develop"}, BEFORE),
         ({"GITHUB_REF_NAME": "release/1", "TRUSTED_BRANCHES": "develop release/*"}, BEFORE),
-        # a branch that did not exist before the push has no earlier tip (all zeros, whatever the hash length)
-        ({"PUSH_BEFORE": "0" * 40}, ""),
-        ({"PUSH_BEFORE": "0" * 64}, ""),
-        ({"PUSH_BEFORE": ""}, ""),
+        # a trusted branch that did not exist before the push has no earlier tip
+        # (all zeros, whatever the hash length): what it holds beyond the default branch is new
+        ({"GITHUB_REF_NAME": "release/2", "TRUSTED_BRANCHES": "release/*", "PUSH_BEFORE": "0" * 40}, "refs/remotes/origin/main"),
+        ({"GITHUB_REF_NAME": "release/2", "TRUSTED_BRANCHES": "release/*", "PUSH_BEFORE": "0" * 64}, "refs/remotes/origin/main"),
+        ({"GITHUB_REF_NAME": "release/2", "TRUSTED_BRANCHES": "release/*", "PUSH_BEFORE": ""}, "refs/remotes/origin/main"),
         # push to any other branch: its previous tip is work in progress
         ({"GITHUB_REF_NAME": "feature"}, "refs/remotes/origin/main"),
         ({"GITHUB_REF_NAME": "feature", "DEFAULT_BRANCH": "trunk"}, "refs/remotes/origin/trunk"),
         ({"GITHUB_REF_NAME": "maintenance", "TRUSTED_BRANCHES": "main"}, "refs/remotes/origin/main"),
         # ...and GitHub calling it protected changes nothing: any rule at all sets that flag
         ({"GITHUB_REF_NAME": "feature", "GITHUB_REF_PROTECTED": "true"}, "refs/remotes/origin/main"),
-        # a tag, and events that say nothing about what was there before
-        ({"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v1"}, ""),
+        # a tag, and a manual run on a ref that is not a trusted branch: as a push to another branch
+        ({"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v1"}, "refs/remotes/origin/main"),
+        ({"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "main"}, "refs/remotes/origin/main"),  # a tag named like the branch
+        ({"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF_NAME": "feature"}, "refs/remotes/origin/main"),
+        ({"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v1"}, "refs/remotes/origin/main"),
+        # events that say nothing about what a trusted branch held before
         ({"GITHUB_EVENT_NAME": "workflow_dispatch"}, ""),
+        ({"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF_NAME": "develop", "TRUSTED_BRANCHES": "develop"}, ""),
         ({"GITHUB_EVENT_NAME": "schedule"}, ""),
         ({"GITHUB_EVENT_NAME": "pull_request_target", "GITHUB_BASE_REF": "main"}, ""),
         # explicit input
@@ -288,7 +310,7 @@ def test_a_branch_name_is_trusted_only_in_a_checkout_of_this_repository(tmp_path
         assert base == "refs/remotes/origin/main"
     else:
         assert base == ""
-        assert f"trusted base: none (none: origin is not {REPO}, so its branches are not this repository's)" in log
+        assert f"trusted base: none (origin is not {REPO}, so its branches are not this repository's)" in log
     # A commit ID from the event needs no origin.
     base, _ = resolve_base(tmp_path, cwd=tmp_path / "checkout")
     assert base == BEFORE
@@ -303,9 +325,18 @@ def test_base_step_logs_what_it_chose_and_why(tmp_path):
         "(the default branch; the pull request's target stack/1 is not a trusted branch)"
     ) in log
     _, log = resolve_base(tmp_path, cwd=tmp_path / "checkout", GITHUB_EVENT_NAME="schedule")
-    assert "trusted base: none (none: both parents of a merge must be attested)" in log
+    assert "trusted base: none (both parents of a merge must be attested)" in log
     _, log = resolve_base(tmp_path, cwd=tmp_path / "checkout")
     assert f"trusted base: {BEFORE} (the tip of main before this push)" in log
+    _, log = resolve_base(tmp_path, cwd=tmp_path / "checkout", GITHUB_REF_TYPE="tag", GITHUB_REF_NAME="v1")
+    assert "trusted base: refs/remotes/origin/main (the default branch; v1 is a tag)" in log
+    _, log = resolve_base(
+        tmp_path, cwd=tmp_path / "checkout", GITHUB_REF_NAME="release/2", TRUSTED_BRANCHES="release/*", PUSH_BEFORE="0" * 40
+    )
+    assert "trusted base: refs/remotes/origin/main (the default branch; release/2 did not exist before this push)" in log
+    _, log = resolve_base(tmp_path, cwd=tmp_path / "checkout", **MERGE_GROUP)
+    assert "trusted base: refs/remotes/origin/main (main, which the merge group is queued for)" in log
+    assert "shallow" not in log
 
 
 def test_base_reaches_the_verifier_through_env_never_spliced_into_the_script():
@@ -369,3 +400,139 @@ def test_pull_request_base_passes_an_attested_branch_updated_from_main(tmp_path,
     out = capsys.readouterr().out
     assert f"is a clean merge of {attestation[:7]} (attested) and" in out
     assert "(in base refs/remotes/origin/main)" in out
+
+
+def _signoff(repo, reviewed):
+    tree = git(repo, "rev-parse", f"{reviewed}^{{tree}}").stdout.strip()
+    return (
+        f"[SIGNOFF {reviewed[:7]}]: human comprehension and risk attestation\n\n"
+        "Signoff-Spec-Version: 1.0\nSignoff-Status: VERIFIED_BY_HUMAN\n"
+        f"Signoff-Reviewed-Commit-SHA: {reviewed}\nSignoff-Reviewed-Tree-SHA: {tree}\n"
+        "Signoff-Transcript-Digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+        "Signoff-Verified-By: tester@example.com\n"
+    )
+
+
+def _origin_and_builder(tmp_path):
+    """A bare origin at .../org/project.git and a repository that pushes to it."""
+    builder = init_repo(tmp_path / "builder")
+    commit_file(builder, "a.txt", "hello", "initial commit")
+    origin = tmp_path / "remotes" / f"{REPO}.git"
+    origin.parent.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    git(builder, "remote", "add", "origin", str(origin))
+    git(builder, "push", "-q", "origin", "main")
+    return origin, builder
+
+
+def _pull_request_head(builder, name, attested):
+    """Branch `name` cut from main with one commit, attested or not. Returns its tip."""
+    git(builder, "checkout", "-q", "-b", name, "main")
+    tip = commit_file(builder, f"{name}.txt", "work", f"work on {name}")
+    if attested:
+        git(builder, "commit", "-q", "--allow-empty", "-m", _signoff(builder, tip))
+        tip = git(builder, "rev-parse", "HEAD").stdout.strip()
+    git(builder, "checkout", "-q", "main")
+    return tip
+
+
+def test_pull_request_base_is_the_target_as_github_merged_it(tmp_path, capsys):
+    """GITHUB_SHA on a pull_request event is GitHub's test merge of the target
+    branch and the head. Its first parent is the target branch as that event
+    saw it, by commit ID: it needs no origin, and a run started again after
+    the pull request merged still sees the tip from before the merge, where
+    the branch as fetched by then contains the head and can vouch for nothing."""
+    origin, builder = _origin_and_builder(tmp_path)
+    attestation = _pull_request_head(builder, "feature", attested=True)
+    target_tip = commit_file(builder, "main.txt", "moved", "main advances")
+    git(builder, "checkout", "-q", "feature")
+    git(builder, "merge", "-q", "--no-ff", "-m", "Merge branch 'main' into feature", "main")  # "Update branch"
+    head = git(builder, "rev-parse", "HEAD").stdout.strip()
+    git(builder, "checkout", "-q", "--detach", "main")
+    git(builder, "merge", "-q", "--no-ff", "-m", "Merge feature into main", head)  # GitHub's test merge
+    test_merge = git(builder, "rev-parse", "HEAD").stdout.strip()
+    git(builder, "push", "-q", "origin", "main", "feature", f"{test_merge}:refs/pull/7/merge")
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True)
+    git(work, "fetch", "-q", "origin", "+refs/pull/7/merge:refs/remotes/pull/7/merge")
+    event = {**PULL_REQUEST, "GITHUB_BASE_REF": "main", "GITHUB_SHA": test_merge, "PR_HEAD_SHA": head}
+
+    base, log = resolve_base(tmp_path, cwd=work, **event)
+    assert base == target_tip
+    assert f"trusted base: {target_tip} (main as GitHub merged the pull request for this event)" in log
+    assert verify_signoff.main(["--repo", str(work), "--target", head, "--base", base]) == 0
+    assert f"is a clean merge of {attestation[:7]} (attested) and {target_tip[:7]} (in base {target_tip[:7]})" in capsys.readouterr().out
+
+    # The pull request merges; the same run is started again.
+    git(builder, "checkout", "-q", "main")
+    git(builder, "merge", "-q", "--no-ff", "-m", "Merge pull request #7", head)
+    git(builder, "push", "-q", "origin", "main")
+    git(work, "fetch", "-q", "origin")
+    base, _ = resolve_base(tmp_path, cwd=work, **event)
+    assert base == target_tip
+    assert verify_signoff.main(["--repo", str(work), "--target", head, "--base", base]) == 0
+    capsys.readouterr()
+    # Without the test merge the branch as fetched is all there is, and it now holds the head.
+    base, _ = resolve_base(tmp_path, cwd=work, **{**event, "GITHUB_SHA": ""})
+    assert base == "refs/remotes/origin/main"
+    assert verify_signoff.main(["--repo", str(work), "--target", head, "--base", base]) == 1
+    assert "already contains" in capsys.readouterr().out
+
+    # A merge commit that is not this pull request's test merge says nothing about its target.
+    other = {**event, "PR_HEAD_SHA": attestation}
+    assert resolve_base(tmp_path, cwd=work, **other)[0] == "refs/remotes/origin/main"
+    # ...and the target still has to be a trusted branch.
+    untrusted = {**event, "GITHUB_BASE_REF": "someones-feature"}
+    assert resolve_base(tmp_path, cwd=work, **untrusted)[0] == "refs/remotes/origin/main"
+
+
+@pytest.mark.parametrize("ahead_attested", [False, True])
+def test_merge_group_is_judged_against_the_branch_not_the_group_ahead(tmp_path, capsys, ahead_attested):
+    """A merge group's base_sha is its parent commit. For the second group in
+    the queue that is the first group, which is not on the branch yet. Taking
+    it as the base would pass the second group over an unattested pull request
+    ahead of it, and a queue set to require only its newest group would then
+    merge both."""
+    origin, builder = _origin_and_builder(tmp_path)
+    ahead = _pull_request_head(builder, "ahead", attested=ahead_attested)
+    _pull_request_head(builder, "behind", attested=True)
+    git(builder, "checkout", "-q", "--detach", "main")
+    git(builder, "merge", "-q", "--no-ff", "-m", "Merge pull request #1", "ahead")
+    group_ahead = git(builder, "rev-parse", "HEAD").stdout.strip()
+    git(builder, "merge", "-q", "--no-ff", "-m", "Merge pull request #2", "behind")
+    group = git(builder, "rev-parse", "HEAD").stdout.strip()
+    git(builder, "push", "-q", "origin", f"{group}:refs/heads/gh-readonly-queue/main/pr-2")
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", "-b", "gh-readonly-queue/main/pr-2", str(origin), str(work)], check=True)
+    event = {**MERGE_GROUP, "MERGE_GROUP_BASE": group_ahead}
+
+    base, _ = resolve_base(tmp_path, cwd=work, **event)
+    assert base == "refs/remotes/origin/main"
+    passed = verify_signoff.main(["--repo", str(work), "--target", "HEAD", "--base", base]) == 0
+    out = capsys.readouterr().out
+    assert passed is ahead_attested, out
+    if not ahead_attested:
+        assert f"parent {ahead[:7]} is neither attested nor part of base refs/remotes/origin/main" in out
+
+    # Once the branch has taken the group in, the group's parent is what still tells the two sides apart.
+    git(builder, "push", "-q", "origin", f"{group}:refs/heads/main")
+    git(work, "fetch", "-q", "origin")
+    base, log = resolve_base(tmp_path, cwd=work, **event)
+    assert base == group_ahead
+    assert f"trusted base: {group_ahead} (the merge group's parent commit; main already holds the group)" in log
+
+
+def test_base_step_warns_about_a_shallow_checkout(tmp_path):
+    """actions/checkout fetches one commit unless told otherwise, and head mode
+    reads merge parents and the base from history."""
+    origin, builder = _origin_and_builder(tmp_path)
+    commit_file(builder, "b.txt", "more", "second commit")
+    git(builder, "push", "-q", "origin", "main")
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", origin.as_uri(), str(work)], check=True)
+    assert git(work, "rev-list", "--count", "HEAD").stdout.strip() == "1"
+    _, log = resolve_base(tmp_path, cwd=work)
+    assert "::warning::shallow checkout" in log and "fetch-depth: 0" in log
+    _, log = resolve_base(tmp_path, cwd=work, MODE="history")
+    assert "shallow" not in log
+
