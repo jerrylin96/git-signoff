@@ -90,7 +90,7 @@ from pathlib import Path  # noqa: E402
 # The pin tag this file ships under. tag.yml's PINS list and the install
 # snippets must carry the same value (pinned by tests); the stale-pin warning
 # compares it against the tags published upstream.
-VERIFIER_PIN = "verify-v1.7"
+VERIFIER_PIN = "verify-v1.8"
 PIN_REMOTE = "https://github.com/jerrylin96/git-signoff"
 PIN_TAG_RE = re.compile(r"refs/tags/verify-v(\d+)(?:\.(\d+))?$")
 
@@ -128,6 +128,7 @@ SINGLE_VALUED_TRAILERS = (
     "Signoff-Conversation-ID",
     "Signoff-Transcript-Digest",
     "Signoff-Transcript-Bytes",
+    "Signoff-Transcript-Escrow",
     "Signoff-Verified-By",
     "Signoff-Agent",
 )
@@ -397,6 +398,29 @@ def _anchoring_note_attestation(repo, commit, tree):
     return None
 
 
+def clean_merge_pr_parent(repo, commit, tree):
+    """Return (PR parent, error). Ordinary commits have neither."""
+    parents = git(repo, "log", "-1", "--format=%P", commit).stdout.split()
+    prefix = f"FAIL: merge commit {commit[:7]}"
+    if len(parents) > 2:
+        return None, f"{prefix} is an octopus merge with {len(parents)} parents (only 2-parent merges supported for provenance verification)"
+    if len(parents) != 2:
+        return None, None
+    base, tip = parents
+    ancestry = git(repo, "merge-base", "--is-ancestor", tip, base, check=False)
+    if ancestry.returncode == 0:
+        return None, f"{prefix} PR head {tip[:7]} is an ancestor of base {base[:7]}"
+    if ancestry.returncode != 1:
+        return None, f"{prefix} could not check ancestry of {base[:7]} and {tip[:7]}"
+    merged = git(repo, "merge-tree", "--write-tree", base, tip, check=False)
+    if merged.returncode:
+        return None, f"{prefix} failed clean 3-way merge calculation between {base[:7]} and {tip[:7]}"
+    if merged.stdout.strip().splitlines()[:1] != [tree]:
+        return None, (f"{prefix} tree does not match clean 3-way merge of parents {base[:7]} and {tip[:7]} "
+                      "(manual conflict resolution or unreviewed changes introduced in merge)")
+    return tip, None
+
+
 def check_head(repo, target, scan_refs=()):
     """PR-gate check: is `target` (or, for an attestation commit, its parent,
     or for a 2-parent merge commit, its attested PR head) attested?
@@ -439,30 +463,10 @@ def check_head(repo, target, scan_refs=()):
             f"  {describe(trailers)}",
         ]
 
-    parents = git(repo, "log", "-1", "--format=%P", commit, check=False).stdout.split()
-    if len(parents) > 2:
-        return False, [
-            f"FAIL: merge commit {commit[:7]} is an octopus merge with {len(parents)} parents "
-            "(only 2-parent merges supported for provenance verification)"
-        ]
-    if len(parents) == 2:
-        p1, p2 = parents[0], parents[1]
-        is_ancestor = git(repo, "merge-base", "--is-ancestor", p2, p1, check=False).returncode == 0
-        if is_ancestor:
-            return False, [
-                f"FAIL: merge commit {commit[:7]} PR head {p2[:7]} is an ancestor of base {p1[:7]}"
-            ]
-        mproc = git(repo, "merge-tree", "--write-tree", p1, p2, check=False)
-        if mproc.returncode != 0:
-            return False, [
-                f"FAIL: merge commit {commit[:7]} failed clean 3-way merge calculation between {p1[:7]} and {p2[:7]}"
-            ]
-        expected_tree = mproc.stdout.strip().splitlines()[0]
-        if expected_tree != tree:
-            return False, [
-                f"FAIL: merge commit {commit[:7]} tree does not match clean 3-way merge of parents "
-                f"{p1[:7]} and {p2[:7]} (manual conflict resolution or unreviewed changes introduced in merge)"
-            ]
+    p2, error = clean_merge_pr_parent(repo, commit, tree)
+    if error:
+        return False, [error]
+    if p2:
         ok2, lines2 = check_head(repo, p2, scan_refs)
         if ok2:
             return True, [

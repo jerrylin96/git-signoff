@@ -1,6 +1,6 @@
 # No Python package is built or installed from this repository. The adoption
 # path is the curl-run init.py plus the vendored skill folder
-# (skills/git-signoff/: SKILL.md, attest.py, verify_signoff.py), all standard
+# (skills/git-signoff/: SKILL.md, attest.py, verify_signoff.py, escrow.py), all standard
 # library. [project] exists only so release.yml can read the version; the
 # "Private" classifier makes PyPI refuse an upload should anyone try.
 [project]

@@ -28,7 +28,7 @@ Commands:
   attest.py commit   --email EMAIL --level {cursory,standard,skeptical}
                      [--tradeoff T]... [--risk R]... [--summary TEXT]
                      [--model ID] [--reference REF] [--ack-no-transcript]
-                     [--no-sign] [--dry-run] [--no-push] [--json]
+                     [--no-sign] [--dry-run] [--no-push] [--escrow-config FILE] [--json]
       Attest exactly the state prepare recorded (refusing if HEAD, the tree,
       or the profile changed since), snapshot the transcript, require the
       approval marker, derive the status, write the empty attestation commit
@@ -37,6 +37,10 @@ Commands:
       target) the commit object is built with commit-tree, self-checked,
       the notes are pushed, and only then is the object pushed to
       origin/BRANCH under a lease on the reviewed SHA; no local ref moves.
+  attest.py escrow-store TARGET --escrow-config FILE --transcript FILE
+  attest.py escrow-recover TARGET --escrow-config FILE --identity FILE [--output FILE]
+      Archive a verified transcript prefix or recover it with an authorized
+      age identity. See ESCROW.md for configuration and failure recovery.
   attest.py marker   [--reference REF]
       Reprint the recorded approval marker. Read-only: no record, or a
       record that no longer matches HEAD, is exit 3 — only `prepare` starts
@@ -162,6 +166,7 @@ import os  # noqa: E402
 import re  # noqa: E402
 import subprocess  # noqa: E402
 import time  # noqa: E402
+import uuid  # noqa: E402
 from dataclasses import asdict, dataclass, field  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -1674,6 +1679,7 @@ class CommitOptions:
     dry_run: bool = False
     push: bool = True
     timestamp: str | None = None
+    escrow_config: str | None = None
 
 
 @dataclass
@@ -1695,9 +1701,12 @@ class CommitResult:
     warnings: list[str] = field(default_factory=list)
     target: str | None = None
     branch_pushed: bool = False
+    escrow_stored: bool | None = None
 
     def to_json(self) -> dict:
         d = asdict(self)
+        if self.escrow_stored is None:
+            del d["escrow_stored"]
         d.update({"ok": True, "command": "commit"})
         return d
 
@@ -1718,19 +1727,40 @@ def validate_commit_options(opts: CommitOptions) -> None:
         raise AttestError(EXIT_USAGE, f"--model must match [A-Za-z0-9._:/-]+: {opts.model!r}")
 
 
-def load_verifier():
-    """Import the sibling verify_signoff.py (same folder, vendored together)."""
+def load_sibling(filename):
+    """Load vendored helpers from the same directory as this script."""
     here = Path(__file__).resolve().parent
-    path = here / "verify_signoff.py"
+    path = here / filename
     if not path.is_file():
         raise AttestError(
             EXIT_USAGE,
-            f"verify_signoff.py not found next to attest.py ({path}); the skill folder must be copied whole.",
+            f"{filename} not found next to attest.py ({path}); the skill folder must be copied whole.",
         )
-    spec = importlib.util.spec_from_file_location("gsa_verifier", str(path))
+    spec = importlib.util.spec_from_file_location(path.stem, str(path))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def load_verifier():
+    return load_sibling("verify_signoff.py")
+
+
+def _finish_escrow(result, opts, root, ref, reviewed, data):
+    if ref is None:
+        return result
+    try:
+        if not opts.push:
+            raise AttestError(EXIT_TRANSCRIPT, "upload skipped (--no-push)")
+        escrow = load_sibling("escrow.py")
+        snapshot = escrow.Snapshot(ref, result.attestation_sha, reviewed, result.transcript_digest, len(data))
+        escrow.store(root, opts.escrow_config, snapshot, data)
+    except (AttestError, ValueError, OSError) as exc:
+        result.warnings.append(f"Escrow unconfirmed: {exc}. Signoff succeeded. Keep the transcript and use "
+                               f"escrow-store {result.attestation_sha} to retry, or escrow-recover to check an existing archive.")
+    else:
+        result.escrow_stored = True
+    return result
 
 
 def _snapshot(adapter: TranscriptProvider | None) -> bytes | None:
@@ -1937,6 +1967,11 @@ def commit(root: str, opts: CommitOptions, env: Mapping[str, str] | None = None,
         conversation_id=conversation_id,
     )
 
+    escrow_ref = None
+    if opts.escrow_config and data is not None:
+        escrow_ref = f"refs/heads/gsa-escrow/{uuid.uuid4().hex}"
+        message += f"\nSignoff-Transcript-Escrow: {escrow_ref}"
+
     # Pre-commit structural self-check: a problem here is a bug in this helper.
     problems = verifier.validate_single(verifier.parse_trailers(message))
     if problems:
@@ -1959,13 +1994,27 @@ def commit(root: str, opts: CommitOptions, env: Mapping[str, str] | None = None,
         dry_run=opts.dry_run,
         warnings=list(state.warnings) + ([marker_warning] if marker_warning else []),
     )
+    if opts.escrow_config:
+        if opts.dry_run:
+            try:
+                escrow = load_sibling("escrow.py")
+                result.warnings.extend(
+                    escrow.preview_warnings(root, opts.escrow_config, has_transcript=data is not None, push=opts.push)
+                )
+            except AttestError as exc:
+                result.warnings.append(f"Escrow unavailable: {exc}")
+        else:
+            result.escrow_stored = False
+            if data is None:
+                result.warnings.append("Escrow skipped because this signoff has no transcript.")
     result.target = state.target
     # Recheck after snapshotting/retries, including for dry-run and target mode.
     _check_practice_record(repo, adapter)
     if opts.dry_run:
         return result
     if state.target:
-        return _commit_target(root, repo, state, opts, message, signed, verifier, result)
+        result = _commit_target(root, repo, state, opts, message, signed, verifier, result)
+        return _finish_escrow(result, opts, root, escrow_ref, reviewed, data)
 
     # Re-check immediately before writing: HEAD recomputed, tree clean.
     if repo.out("rev-parse", "HEAD") != reviewed:
@@ -2024,7 +2073,7 @@ def commit(root: str, opts: CommitOptions, env: Mapping[str, str] | None = None,
     else:
         result.notes_push_reason = "skipped (--no-push)"
     clear_record(repo)  # the prepared state has been attested; the next interview starts from prepare
-    return result
+    return _finish_escrow(result, opts, root, escrow_ref, reviewed, data)
 
 
 # --- CLI ---------------------------------------------------------------------
@@ -2124,6 +2173,8 @@ def _print_commit(result: CommitResult) -> None:
             print(f"pushed to: {TARGET_REMOTE}/{result.target} (lease on the reviewed tip held; no local ref moved)")
     print(f"status: {result.status}")
     print(f"transcript digest: {result.transcript_digest} ({result.transcript_bytes} bytes)")
+    if result.escrow_stored:
+        print("escrow: archived")
     if result.transcript_path:
         print(f"transcript: {result.transcript_path}")
     if result.transcript_digest == UNAVAILABLE:
@@ -2181,8 +2232,17 @@ def build_parser() -> argparse.ArgumentParser:
     com.add_argument("--ack-no-transcript", action="store_true", help="human confirmed the downgraded status")
     com.add_argument("--no-sign", action="store_true", help="do not pass -S even if user.signingkey is set")
     com.add_argument("--dry-run", action="store_true", help="print the message; commit nothing")
+    com.add_argument("--escrow-config", metavar="FILE", help="archive the snapshot using this private Git escrow configuration")
     com.add_argument("--no-push", action="store_true", help="do not push refs/notes/signoff")
     com.add_argument("--json", action="store_true", help="print one JSON object on stdout")
+    store = sub.add_parser("escrow-store", help="archive an existing attestation from its verified transcript prefix")
+    recover = sub.add_parser("escrow-recover", help="decrypt and verify an archived snapshot locally")
+    for command in (store, recover):
+        command.add_argument("target", help="attestation commit (recovery also accepts an intact escrow note)")
+        command.add_argument("--escrow-config", required=True, metavar="FILE", help="trusted local configuration")
+    store.add_argument("--transcript", required=True, metavar="FILE", help="original transcript or longer append-only log")
+    recover.add_argument("--identity", required=True, metavar="FILE", help="recipient's age identity file")
+    recover.add_argument("--output", metavar="NEW_FILE", help="export verified bytes to a new, private file")
     return p
 
 
@@ -2192,6 +2252,13 @@ def main(argv: list[str] | None = None) -> int:
     as_json = getattr(args, "json", False)
     try:
         root = repo_root()
+        if args.command in ("escrow-store", "escrow-recover"):
+            escrow = load_sibling("escrow.py")
+            try:
+                escrow.run_cli(GitRepo(root), load_verifier(), args)
+            except (ValueError, OSError, OverflowError) as exc:
+                raise AttestError(EXIT_TRANSCRIPT, f"escrow: {exc}") from exc
+            return EXIT_OK
         if args.command == "practice-start":
             result = start_practice(root)
             if as_json:
@@ -2251,6 +2318,7 @@ def main(argv: list[str] | None = None) -> int:
             sign=not args.no_sign,
             dry_run=args.dry_run,
             push=not args.no_push,
+            escrow_config=args.escrow_config,
         )
         result = commit(root, opts)
         if as_json:

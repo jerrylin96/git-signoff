@@ -2,21 +2,24 @@
 
 How to install and run `/git-signoff` on each agent harness. The skill is
 one self-contained folder: the interview prompt (`SKILL.md`), the
-deterministic producer (`attest.py`), and the verifier (`verify_signoff.py`).
-Nothing is installed by name and no Python package is required — the
-initializer, the producer, and the verifier are standard-library scripts
-(Python 3.10+). Canonical protocol: [specs/gsa-core.md](specs/gsa-core.md).
+deterministic producer (`attest.py`), the verifier (`verify_signoff.py`),
+and the optional private Git transcript escrow helper (`escrow.py`, documented
+in [ESCROW.md](ESCROW.md)). Nothing is installed by name and no Python package
+is required — the initializer, the producer, the verifier, and the escrow
+helper are standard-library scripts (Python 3.10+; `age` is needed only when
+opting into transcript escrow). Canonical protocol:
+[specs/gsa-core.md](specs/gsa-core.md).
 
 ## Portability Rules
 
 1. **Copy the entire `git-signoff/` folder**, including `specs/`, `attest.py`,
-   and `verify_signoff.py`, so relative links (e.g. `specs/gsa-core.md`) keep
-   resolving and the helper finds its sibling verifier. Never copy `SKILL.md`
-   alone. Licensing inside the folder: `attest.py`, `verify_signoff.py`, and
-   the Markdown guidance are MIT like the rest of the repository's code
-   (`LICENSE` in this folder); the documents under `specs/` are under the
-   Apache License 2.0 (`specs/LICENSE`, stated in each file). Neither license
-   covers the other's files.
+   `verify_signoff.py`, `escrow.py`, and `ESCROW.md`, so relative links (e.g.
+   `specs/gsa-core.md`) keep resolving and the helper finds its sibling Python
+   files. Never copy `SKILL.md` alone. Licensing inside the folder:
+   `attest.py`, `verify_signoff.py`, `escrow.py`, and the Markdown guidance are
+   MIT like the rest of the repository's code (`LICENSE` in this folder); the
+   documents under `specs/` are under the Apache License 2.0 (`specs/LICENSE`,
+   stated in each file). Neither license covers the other's files.
 2. **All links are relative** — enforced by `scripts/tests/test_skill_references.py`
    (no `file://` links).
 3. **Cross-skill references degrade gracefully outside Antigravity.** On

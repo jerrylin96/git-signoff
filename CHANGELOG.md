@@ -5,7 +5,35 @@ the composite action (`verify-vX.Y`) and the initializer (`init-vN`) never
 move and are listed with the release that introduced them. Dates are the tag
 dates on `origin`.
 
-## Unreleased (`verify-v1.7`, `init-v10`, spec 3.8.1)
+## Unreleased (`verify-v1.8`, `init-v11`, escrow spec 1.0.2)
+
+- **Added** an opt-in private Git transcript escrow pilot (`escrow.py` and
+  `ESCROW.md`): `attest.py commit --escrow-config FILE` encrypts the attested
+  transcript snapshot locally with `age` for native X25519 recipients and
+  publishes `transcript.age` plus `manifest.json` (`sha256:<64-hex>` recipient
+  public-key fingerprints) to a dedicated SHA-1 archive repository under a
+  repository-relative `Signoff-Transcript-Escrow: refs/heads/gsa-escrow/<32-hex>`
+  locator. Ordinary signoff and CI remain independent of escrow availability.
+- **Added** `attest.py escrow-store` and `attest.py escrow-recover` for
+  post-commit retries, legacy digest-bearing attestations, and local decryption
+  with byte-length and SHA-256 verification (including recovery across intact
+  escrow notes and clean two-parent PR merges).
+- **Added** offline `--dry-run` escrow checks warning about missing or invalid
+  configuration, unusable recipient keys, missing `age` on `PATH`, `--no-push`,
+  or an unavailable transcript without contacting remote servers.
+- **Hardened** archive Git isolation across registered worktrees, effective push
+  URLs (including multiple `pushurl` values and `pushInsteadOf` rewrites),
+  global `init.defaultObjectFormat = sha256`, and `push.gpgSign` (preserving
+  explicit signing requirements when supported and reporting incompatibilities
+  clearly).
+- **Updated** `verify_signoff.py` to enforce single-valued
+  `Signoff-Transcript-Escrow` trailers and `gsa-escrow.md` §3.2–§3.3 to match
+  the pilot's manifest fingerprint encoding and repository-relative locators.
+- **Delivery:** new immutable `init-v11` and `verify-v1.8` pins prepared for
+  publication on merge. Project and citation versions remain at v0.5.0 until a
+  project release is cut.
+
+## Previous pin update (`verify-v1.6` → `verify-v1.7`, `init-v9` → `init-v10`, spec 3.8.1)
 
 - **Added** `/git-signoff --explain`: a guided, read-only walkthrough with
   source-grounded rationale, Q&A, and explicit coverage. It can precede a
@@ -33,7 +61,7 @@ dates on `origin`.
   the project/helper version and Zenodo citation metadata remain at v0.5.0
   until a project release is cut.
 
-## Previous pin update (`verify-v1.5` → `verify-v1.6`, `init-v8` → `init-v9`, spec 3.8.0)
+## Earlier pin update (`verify-v1.5` → `verify-v1.6`, `init-v8` → `init-v9`, spec 3.8.0)
 
 Three fixes from an external review of the merged `verify-v1.5` range, shipped
 as `verify-v1.6` and `init-v9` (pins never move; `tag.yml` creates both at

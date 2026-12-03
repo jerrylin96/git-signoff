@@ -1,12 +1,14 @@
 # Functionality reference
 
-What the three scripts do, their flags, exit codes, and environment variables.
-All three are standard-library Python 3.10+ and shell out to `git`. Behavior
+What the shipped scripts do, their flags, exit codes, and environment variables.
+All Python files are standard-library Python 3.10+ and shell out to `git` (and
+`age` only when optional private Git transcript escrow is configured). Behavior
 is pinned by the tests named at the end of each section.
 
 - [`init.py`](#initpy--repository-initializer) — sets a repository up once.
 - [`attest.py`](#attestpy--producer) — writes an attestation (called by the
-  agent running `/git-signoff`).
+  agent running `/git-signoff`), and archives or recovers snapshots through its
+  sibling `escrow.py` when requested.
 - [`verify_signoff.py`](#verify_signoffpy--verifier) — checks attestations
   (CI gate, badge, local audit).
 
@@ -19,7 +21,7 @@ end-to-end example is [`walkthrough.md`](walkthrough.md).
 ## `init.py` — repository initializer
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v10/init.py -o /tmp/signoff-init.py
+curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v11/init.py -o /tmp/signoff-init.py
 python3 /tmp/signoff-init.py [options]
 ```
 
@@ -71,9 +73,9 @@ Tests: `tests/test_init.py`, `tests/test_ruleset.py`.
 ## `attest.py` — producer
 
 Lives in the vendored folder (`.claude/skills/git-signoff/attest.py` or
-`.agents/skills/git-signoff/attest.py`) next to `verify_signoff.py`, which it
-imports by path. Run it from anywhere inside the repository; it uses
-`git rev-parse --show-toplevel`.
+`.agents/skills/git-signoff/attest.py`) next to `verify_signoff.py` and
+`escrow.py`, which it imports by path. Run it from anywhere inside the
+repository; it uses `git rev-parse --show-toplevel`.
 
 ```
 attest.py prepare  [--target BRANCH] [--reference REF] [--json]
@@ -83,7 +85,9 @@ attest.py targets  [--reference REF] [--limit N] [--all] [--json]
 attest.py commit   --email EMAIL --level {cursory,standard,skeptical}
                    [--tradeoff T]... [--risk R]... [--summary TEXT] [--model ID]
                    [--reference REF] [--ack-no-transcript] [--no-sign]
-                   [--dry-run] [--no-push] [--json]
+                   [--dry-run] [--no-push] [--escrow-config FILE] [--json]
+attest.py escrow-store   TARGET --escrow-config FILE --transcript FILE
+attest.py escrow-recover TARGET --escrow-config FILE --identity FILE [--output NEW_FILE]
 attest.py marker   [--reference REF]
 attest.py --version
 ```
@@ -251,7 +255,13 @@ identity/path, only the skill-level guard remains; see
 practice and can precede a fresh real interview.
 
 `--dry-run` prints the message and stops here (exit 0, nothing written; the
-marker is not required because the dry run precedes approval).
+marker is not required because the dry run precedes approval). When
+`--escrow-config FILE` is also supplied, `--dry-run` previews the provisional
+`Signoff-Transcript-Escrow: refs/heads/gsa-escrow/<32-hex>` locator when
+transcript bytes exist and runs offline checks that warn about missing or
+invalid escrow configuration, unusable `age` recipient keys, missing `age` on
+`PATH`, `--no-push`, or an unavailable transcript without contacting the
+remote or failing the preview.
 
 **Target mode** (the record names a target; `--no-push` is exit 2): re-fetches
 `origin/<target>` and requires it at the recorded tip (exit 3); builds the
@@ -280,21 +290,55 @@ is reported (`notes_pushed: false`, reason) and the exit is still 0. The
 branch is never pushed by the helper. A successful commit removes the preparation
 record; a refusal keeps it, and the next `prepare` overwrites it.
 
+**Optional private Git escrow (`--escrow-config FILE`):** when transcript bytes
+are available, `commit` appends a single-valued repository-relative
+`Signoff-Transcript-Escrow: refs/heads/gsa-escrow/<32-hex>` trailer to the
+attestation payload and, after the signoff commit succeeds (and unless
+`--no-push` is set), encrypts the exact attested snapshot with `age` for the
+configured native X25519 recipients and publishes `transcript.age` plus
+`manifest.json` (with `sha256:<64-hex>` recipient public-key fingerprints) to a
+dedicated SHA-1 archive repository (`--force-with-lease=<ref>:`). Any escrow
+failure leaves the signoff commit intact, sets `escrow_stored: false`, and
+appends a recovery/retry warning. When no transcript bytes were captured,
+escrow is skipped with `escrow_stored: false` and no escrow trailer is written.
+See [`ESCROW.md`](../skills/git-signoff/ESCROW.md).
+
 Output (`--json`: one object; otherwise labeled lines): `attestation_sha`,
 `status`, `transcript_digest`, `transcript_bytes`, `transcript_path`,
 `marker_found`, `message`, `signed`, `noted_shas`, `notes_pushed`,
 `notes_push_reason`, `notes_merged_remote`, `verifier` (the PASS lines),
-`warnings`. On failure in `--json` mode: `{"ok": false, "exit_code": N,
+`warnings`, and (on non-dry-run commits with `--escrow-config`)
+`escrow_stored`. On failure in `--json` mode: `{"ok": false, "exit_code": N,
 "error": "..."}` on stdout and the message on stderr.
+
+### `escrow-store` and `escrow-recover`
+
+`escrow-store TARGET --escrow-config FILE --transcript FILE` archives an
+existing digest-bearing attestation commit (either retrying an interrupted
+upload to its `Signoff-Transcript-Escrow` ref or archiving a pre-escrow
+attestation under `refs/heads/gsa-escrow/<40-hex-attestation-sha>`). Reads only
+the first `Signoff-Transcript-Bytes` bytes of `--transcript`, verifies length
+and `Signoff-Transcript-Digest` before encryption, and refuses to overwrite an
+existing archive branch.
+
+`escrow-recover TARGET --escrow-config FILE --identity FILE [--output NEW_FILE]`
+fetches the archive commit from the repository in `--escrow-config` (`recipients`
+may be omitted by readers), validates `manifest.json` against the Git
+attestation (`TARGET` may be an attestation commit, a commit or tree-matching
+commit carrying one intact escrow note, or a clean two-parent PR merge whose PR
+head is attested), decrypts `transcript.age` locally with `age --decrypt --identity`,
+verifies exact byte length and SHA-256 against Git, and optionally writes the
+verified plaintext to `NEW_FILE` with mode `0600` (failing if `NEW_FILE`
+already exists).
 
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | Success. A refused notes push is reported, not fatal. |
-| 2 | Usage or argument error, including unsafe free text; `--reference` that does not resolve; no default reference; missing sibling `verify_signoff.py`. |
+| 0 | Success. A refused notes push or unconfirmed `commit --escrow-config` upload is reported, not fatal. |
+| 2 | Usage or argument error, including unsafe free text; `--reference` that does not resolve; no default reference; missing sibling `verify_signoff.py` or `escrow.py`. |
 | 3 | Stale or dirty: no preparation record (`prepare` has not run); HEAD or its tree differs from the record; the interview profile changed since `prepare`; real prepare/commit has unstaged or staged changes; the marker names an ancestor of HEAD; real prepare sees an already-attested tip; a local practice record (or an error checking it) prevents real prepare/marker/commit/dry-run; a recognized practice event also prevents commit/dry-run; learning capture or `--check-snapshot` detects drift; target mode: `origin/<target>` moved since `prepare`, or the lease push was rejected (notes already published stand). |
-| 4 | Transcript problem: unavailable without `--ack-no-transcript`; marker not found; marker for an unrelated commit. |
+| 4 | Transcript or escrow CLI problem: transcript unavailable without `--ack-no-transcript`; marker not found; marker for an unrelated commit; `escrow-store` or `escrow-recover` configuration, archive Git, manifest, digest, or `age` failure. |
 | 5 | `GIT_SIGNOFF_PROFILE_FILE` set but unreadable. A malformed repo-local profile is *not* an error (falls back, reported). |
 | 6 | git failure (rev-parse, commit, notes append), or failure to write a local practice-start record. |
 | 7 | Self-check failure; anything written has been removed. If a rollback step itself fails, the message says `ROLLBACK INCOMPLETE` and names the step instead of claiming a clean state. |
@@ -313,14 +357,14 @@ Output (`--json`: one object; otherwise labeled lines): `attestation_sha`,
 
 Tests: `scripts/tests/test_attest.py`, `test_attest_adapters.py`,
 `test_attest_profile.py`, `test_attest_notes_merge.py`,
-`test_production_vector.py`.
+`test_escrow.py`, `test_production_vector.py`.
 
 ---
 
 ## `verify_signoff.py` — verifier
 
 Same file at `skills/git-signoff/verify_signoff.py` (vendored) and behind the
-composite action `jerrylin96/git-signoff/verify@verify-v1.7`.
+composite action `jerrylin96/git-signoff/verify@verify-v1.8`.
 
 ```
 verify_signoff.py [--repo PATH] [--mode {head,history}] [--target REV] [--require N] [--scan-refs REF ...]
@@ -336,13 +380,13 @@ verify_signoff.py --version
 | `--scan-refs REF ...` | Head mode: also consider sound attestation commits reachable from these refs (patterns expand via `for-each-ref`); a tree match proves the same code state was attested, not that this PR, base, or interview was reviewed. The composite action passes the merged same-repository pull request's head for the target; the verifier trusts no ref it was not given. |
 | `--audit [COMMIT]` | Re-hash the local transcript for the attestation covering `COMMIT` (default `HEAD`) against `Signoff-Transcript-Digest` over the first `Signoff-Transcript-Bytes` bytes. The transcript is resolved from the harness id and conversation id, or from `GIT_SIGNOFF_TRANSCRIPT_FILE`. |
 | `--export PATH` | With `--audit`: write the audited byte snapshot to `PATH`. |
-| `--version` | Prints the pin (`verify-v1.7`). |
+| `--version` | Prints the pin (`verify-v1.8`). |
 
 Before checking, the verifier fetches `origin`'s notes into its own mirror
 ref `refs/notes/signoff-verify` and never writes `refs/notes/signoff`, so an
 unpushed local attestation survives verification. Then it lists this
 repository's `verify-v*` tags and prints
-`warning: verifier pin verify-v1.7 is behind verify-vX.Y; see verify/README.md`
+`warning: verifier pin verify-v1.8 is behind verify-vX.Y; see verify/README.md`
 on stderr when a newer pin exists (never changes the verdict; stdout carries
 only the verdict; silent on network failure).
 

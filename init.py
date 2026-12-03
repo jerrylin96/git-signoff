@@ -1,8 +1,8 @@
 """Zero-touch repository initializer for /git-signoff (Git Signoff Attestation).
 
 Scaffolds CI workflows, domain interview profiles, the vendored /git-signoff
-skill (SKILL.md, attest.py, verify_signoff.py), README badges, and GitHub
-ruleset enforcement.
+skill (SKILL.md, attest.py, verify_signoff.py, escrow.py), README badges, and
+GitHub ruleset enforcement.
 
 Run it with python3 (3.10 or newer). Python 2 is not guarded: the file uses
 f-strings, which Python 2 rejects at compile time before any guard could run,
@@ -101,7 +101,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # full history — attestations live in it
-      - uses: jerrylin96/git-signoff/verify@verify-v1.7
+      - uses: jerrylin96/git-signoff/verify@verify-v1.8
 """
 
 NOTES_WORKFLOW_TEMPLATE = """name: git-signoff notes
@@ -127,7 +127,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: jerrylin96/git-signoff/recover@verify-v1.7
+      - uses: jerrylin96/git-signoff/recover@verify-v1.8
         with:
           branch: {default_branch}
 """
@@ -410,7 +410,7 @@ SKILL_SOURCE_REPO = "https://github.com/jerrylin96/git-signoff"
 # script version instead of silently tracking the default branch. Pin tags
 # never move; bump this together with the install snippets (README,
 # verify/README.md, site/index.html) and tag.yml's PINS list.
-SKILL_SOURCE_REF = "init-v10"
+SKILL_SOURCE_REF = "init-v11"
 VENDOR_STAMP_FILENAME = "VENDORED-FROM"
 BENIGN_METADATA_FILES: set[str] = {".DS_Store", "Thumbs.db", "desktop.ini"}
 

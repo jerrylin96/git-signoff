@@ -1377,7 +1377,11 @@ def test_end_to_end_vendored_by_init_then_attested_and_verified(tmp_path):
     )
     assert result.success and result.branch == "git-signoff/init"
     vendored = repo / ".claude" / "skills" / "git-signoff"
-    assert (vendored / "attest.py").is_file() and (vendored / "verify_signoff.py").is_file()
+    assert (
+        (vendored / "attest.py").is_file()
+        and (vendored / "verify_signoff.py").is_file()
+        and (vendored / "escrow.py").is_file()
+    )
     assert not (vendored / "__pycache__").exists()
     assert (repo / ".github" / "workflows" / "git-signoff.yml").is_file()
     assert (repo / ".git-signoff" / "profile.md").is_file()

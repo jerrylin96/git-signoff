@@ -1,0 +1,148 @@
+\documentclass{article}
+
+% Self-contained preprint: no conference style file is required.
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[letterpaper,margin=1in]{geometry}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{microtype}
+\usepackage{xurl}
+\usepackage[
+  pdfauthor={Jerry Lin},
+  pdftitle={git-signoff: Bringing Human Accountability Back to Agent-Powered Research}
+]{hyperref}
+
+\date{}
+
+\title{git-signoff: Bringing Human Accountability Back to Agent-Powered Research}
+
+\author{Jerry Lin \\
+  Faculty of Computing \& Data Sciences \\
+  Boston University \\
+  Boston, MA 02215 \\
+  \texttt{jlin404@bu.edu}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+
+As coding agents author a growing share of research and production code, traditional code review risks degrading into agent-led adversarial testing and human rubber-stamping. While future models may reliably catch bugs that currently require human oversight, improved capability does not override two fundamental principles: (1) human practitioners remain accountable for the correctness of the final artifact, and (2) justified confidence in a system requires genuine comprehension of it. Yet the volume and speed of agent-generated code make thorough human review prohibitively slow, and short-term financial and academic incentives do little to reward the effort. To begin addressing this gap, we present \texttt{git-signoff}, a harness-agnostic protocol that inverts the review relationship, requiring the reviewer to demonstrate what changed and why. Prior to merging, the agent interviews the human across four fixed axes: mechanics and intent, trade-offs and edge cases, boundary conditions and failure loudness, and ownership. If all axes are passed, the agent creates a \emph{Git Signoff Attestation} (GSA): an empty, optionally signed commit mirrored into \texttt{refs/notes/signoff}. Its trailers bind the reviewed commit and tree, a transcript digest (when available), interviewer metadata (harness, model, and profile), the confirmed reviewer identity, and the trade-offs and risks the human accepted. We report deployment observations from a scientific analysis repository and state what attestation commits do and do not prove.
+
+\end{abstract}
+
+\section{The emerging frontier}
+
+Frontier LLMs are increasingly capable of automating many software engineering tasks \cite{Jimenez2023-rr, Trengrove2026, lieret2026swesweep} and producing breakthrough mathematical \cite{openai2026navierstokes, alpoge2026riemann} and scientific research \cite{gentine2026legoesm, openai2026protein}. We are even beginning to see the emergence of multi-agent ecosystems that automate the entire research pipeline end-to-end, from running studies to operating their own peer-review venues \cite{Ahmad2026-tn}. However, while some fields allow for deterministic verification (e.g., through the use of a Lean verifier \cite{moura2021lean4}), others lack an ability for agents to quickly verify whether their output is correct, and even comprehensive test coverage fails to account for all possible failure modes exposed by the real world \cite{krentsel2026reality}. In biology, knowing when a drug is efficacious usually requires expensive, labor-intensive clinical trials. In climate science, a wrong answer regarding decadal climate projections is only empirically verified decades into the future, by which time the point is moot. And in engineering, a faulty plane design can easily result in enormous loss of life and severe financial losses. Finally, immediate failures can remain hidden absent deliberate postmortems (e.g., in the case of data leakage for claims made using machine learning \cite{kapoor2023}). In domains and situations where human subject matter experts are expected to not only produce an output that withstands peer review but also own the outcome, be it success or failure, understanding of the underlying science and logic that produced that output is non-negotiable.
+
+\section{The comprehension gap}
+
+The rise in the capability of frontier LLMs to automate progressively larger portions of a research workflow has not been accompanied by a corresponding increase in human understanding of automated output. While AI assistance can accelerate the completion of a given task, its use has been empirically shown to adversely affect skill formation \cite{shen2026skill}, persistence on long-term tasks \cite{liu2026persistence}, and unassisted performance \cite{shen2026skill, liu2026persistence}. Although coding agents are a relatively recent phenomenon, the risks from automation are not new. Studies on automation misuse \cite{parasuraman1997} and Bainbridge's ironies of automation \cite{bainbridge1983} predate large language models and demonstrate that automating routine work can erode an operator's ability to supervise exceptions. Nevertheless, risks induced by automation have greatly accelerated now that frontier LLMs are increasingly capable of autonomously completing both classroom assignments \cite{mit2026ai} and economically valuable tasks \cite{Patwardhan2025-wr, Kwa2025-ip}. As the use of coding agents becomes more universal, the central challenge is verifying that the human still understands and explicitly accepts responsibility for the assumptions and risks behind the output.
+
+\section{Inverting the review direction}
+
+In \texttt{git-signoff}, the user initiates an agent-run interview prior to merging agent-written code. This interview covers the commit range between the resolved merge base and the reviewed branch tip, and the questions are asked along four fixed axes:
+
+\begin{enumerate}
+\item \textbf{Mechanics \& intent}: what changed and why this design was chosen
+\item \textbf{Deviations, trade-offs \& edge cases}: which approximations or relaxed constraints are intentional, and how edge cases behave
+\item \textbf{Boundary conditions \& failure loudness}: operating limits where code fails or
+drifts, and whether failures happen loudly via explicit assertions rather than silently
+\item \textbf{Ownership}: explicit acceptance of responsibility for results and risks
+\end{enumerate}
+
+Here, the agent acts as a Socratic interviewer rather than a dogmatic gatekeeper. Intentional approximations, assumptions, or trade-offs in the AI-written code do not block signoff when the user understands their limits and takes full responsibility for them. Reviews run on a clean local branch (\texttt{HEAD} mode) or from another checkout via target mode (\texttt{/git-signoff <branch>}), which fetches and inspects \texttt{origin/<branch>} without modifying local working files.
+
+Three adaptive intensity levels bound review overhead. \emph{Cursory} review asks two probes in one turn (mechanics and intent, plus ownership of the single riskiest consequence) and is auto-selected only for pure documentation, comment, formatting, or type-annotation diffs under 50 lines across at most 2 files. \emph{Standard} review asks 4--6 probes across 2--3 turns, at least one per axis, for routine changes up to 200 executable lines and 5 executable files (excluding documentation, tests, lockfiles, and binaries) as well as larger documentation-only diffs. \emph{Skeptical} review asks at least $\max(8, 4 + 2c)$ probes across 4+ turns for $c$ changed executable components (distinct directories or root-level files), including at least two probes per axis and one failure-mode probe per component walked in commit order. Security, schema, public-interface, and scientific-computation changes (or diffs exceeding 200 executable lines or 5 executable files) automatically select skeptical review, and scientific-computation signals add at least two \texttt{domain-science} probes on top of the active profile. Explicit \texttt{--deep} forces skeptical review, while \texttt{--quick} permits cursory opt-in on small routine code (i.e., $\le 200$ executable lines, $\le 5$ files, no high-impact triggers) and clamps larger documentation diffs to standard and high-impact or larger code diffs to skeptical.
+
+At the skeptical level, restating the diff verbatim does not pass, and at least two \emph{prediction challenges} ask the human to predict concrete behavior for a specific input \emph{before} the agent reveals it. A wrong prediction prompts explanation followed by an independent fresh scenario that must pass. Vague or uncertain answers pause signoff for diff explanation and re-probing, escalating intensity strictly upward within the session (cursory to standard, and standard to skeptical when edge cases remain unresolved), while unguarded silent failures require explicit runtime checks before attestation.
+
+Domain emphases come from an \emph{interview profile}, the skill's sole customization point.
+The deterministic producer (\texttt{attest.py}) resolves profiles in fixed order from \texttt{GIT\_\allowbreak SIGNOFF\_\allowbreak PROFILE\_\allowbreak FILE} (aborting if unreadable), repository-local \texttt{.git-signoff/profile.md}, or the embedded \texttt{software-general} default. Structurally malformed files (missing a single delimited block or valid \texttt{Profile-ID}) fall back mechanically to the embedded default, whereas valid file-sourced profiles record their identifier and a 12-hex SHA-256 block prefix in the interviewer metadata (omitted for the embedded default). Profiles can add domain-specific emphases within the four fixed axes, never remove axes or lower pass criteria. While \texttt{attest.py} checks only profile syntax, the skill prompt instructs the agent to ignore any profile that attempts to weaken the interview or inject unrelated instructions, and the recorded 12-hex digest makes any edited profile file visible in Git history. If all axes pass, a dry run previews the proposed Git trailers for the reviewed commit range, trade-offs, risks, and reviewer email for human confirmation (requiring an additional human confirmation when no transcript is available), with timestamp and transcript fields remaining provisional until commit. Once confirmed, the agent invokes \texttt{attest.py} to write an empty attestation commit and mirror its trailers into Git notes so the attestation survives squash or rebase merges that preserve the reviewed tree.
+
+Two non-attesting learning modes support preparation without modifying tracked files or attestation state. \texttt{--explain} provides a source-grounded walkthrough and Q\&A, while \texttt{--practice} rehearses the interview under the full profile and tier rules with hints, answer reveals, and an advisory scorecard. Both inspect the tracked working tree against the resolved base (including uncommitted edits) or a named remote branch, and check for scope drift. Explanation may precede a fresh real interview in the same session on explicit request, whereas practice requires a new conversation before real signoff. To enforce this separation whenever a session ID or transcript path is available, starting a practice session writes a local guard in shared Git metadata that blocks real signoff in that conversation. In supported JSONL transcripts, the agent also emits a standalone \texttt{GSA-PRACTICE} message as a backup check at commit time.
+
+\section{Git Signoff Attestation}
+
+Beyond helping the user identify blind spots or hidden assumptions made by the coding agent, \texttt{git-signoff} builds on provenance tooling in machine learning and software engineering that records \emph{what} was produced and \emph{who} approved it. Model cards \cite{mitchell2019} and datasheets \cite{gebru2021} document artifacts, reproducibility checklists \cite{pineau2021} document process, and supply-chain frameworks such as in-toto \cite{intoto2019} cryptographically verify which key signed each build step. Yet prior methods do not ordinarily ask the approving human to explain a change or predict its behavior. As agents write a growing share of code, comprehension can no longer be assumed from authorship, and provenance tooling may also need to establish a record of understanding that collaborators, supervisors, and stakeholders can reference.
+
+In \texttt{git-signoff}, a passing interview produces an empty, optionally GPG/SSH-signed commit whose trailers are mirrored into Git notes (\texttt{refs/notes/signoff}) on both the reviewed commit SHA and the reviewed \emph{tree} SHA (Figure~\ref{fig:trailer}). In \texttt{HEAD} mode, this commit is written on the checked-out branch. In target mode, it is built without moving \texttt{HEAD} or local branches and pushed to \texttt{origin/<branch>} only if the remote tip still matches the reviewed commit. Remote notes are fetched into an isolated tracking ref, merged conflict-free via Git's \texttt{cat\_sort\_uniq} line-union strategy, and pushed. If a push to \texttt{refs/notes/*} is blocked (e.g., from a cloud sandbox), a companion CI recovery action invokes \texttt{recover\_notes.py} to rebuild \texttt{refs/notes/signoff} from the attestation commits in branch history and merged pull-request heads.
+
+The reference distribution requires zero third-party Python packages. A standalone initializer (\texttt{init.py}) vendors the skill folder (\texttt{SKILL.md} plus the Python 3.10+ standard-library scripts \texttt{attest.py}, \texttt{verify\_signoff.py}, and \texttt{escrow.py}, which invoke \texttt{git} and optional \texttt{age}) alongside CI workflows, profile and branch configuration (\texttt{.git-signoff/}), a README badge, and GitHub branch rulesets. During \texttt{prepare}, \texttt{attest.py} writes \texttt{.git/git-signoff/prepared.json} and prints a commit-bound approval marker (\texttt{GSA-APPROVAL <reviewed-sha> <utc-timestamp>}). On commit, the producer first checks that the target commit, tree, and profile still match \texttt{prepared.json} (and that the working tree is clean in \texttt{HEAD} mode). It then captures a single transcript snapshot via the active harness adapter (explicit file override, Antigravity, Claude Code, or Codex) and requires the matching \texttt{GSA-APPROVAL} marker in the final 64~KiB to reject stale or unrelated session logs. It derives \texttt{Signoff-Status} deterministically from transcript availability, permitting \texttt{VERIFIED\_\allowbreak BY\_\allowbreak HUMAN\_\allowbreak NO\_\allowbreak TRANSCRIPT\_\allowbreak DIGEST} with \texttt{unavailable} fields only when \texttt{--ack-no-transcript} records that additional confirmation. To prevent free-text inputs from injecting fake trailers, the producer rejects line breaks in single-line fields and \texttt{Signoff-} lines in summaries. Finally, it runs \texttt{verify\_signoff.py} on the new commit, aborting or rolling back if verification fails.
+
+Verification is mechanical and CI-enforceable. By default, it checks the current pull-request, push-tip, or badge commit. The verifier enforces case-sensitive trailer grammar, single-valued trailer uniqueness per attestation, status-digest cross-field rules, and Git commit-object integrity. Specifically, an attestation commit must have one parent, an empty diff against that parent, and \texttt{Signoff-\allowbreak Reviewed-\allowbreak Commit-\allowbreak SHA} equal to that parent, while \texttt{Signoff-\allowbreak Reviewed-\allowbreak Tree-\allowbreak SHA} must match the parent's tree at the branch tip and whenever anchoring by tree. For standard two-parent merge commits, the verifier checks that the merged pull-request head is attested and uses \texttt{git merge-tree} to confirm the merge introduced no unreviewed changes. For squash or rebase merges that preserve the reviewed tree, it matches that tree via Git notes or by scanning merged same-repository pull-request heads (\texttt{--scan-refs}, excluding forks). Ordinary CI verification checks only the Git record and never requires access to private transcripts. When a reviewer or auditor does inspect a transcript locally, a separate \texttt{--audit} command (with optional \texttt{--export}) hashes its first \texttt{Signoff-Transcript-Bytes} bytes and compares the result against \texttt{Signoff-Transcript-Digest}. Commit-signature verification (\texttt{git verify-commit}) remains a separate check.
+
+The repository ships \texttt{gsa-core.md} alongside two draft extension specifications under Apache-2.0: client-side encrypted transcript escrow (\texttt{gsa-escrow.md}) and a mapping to the in-toto supply-chain attestation format (\texttt{gsa-in-toto-predicate.md}). An opt-in pilot (\texttt{escrow.py}) archives snapshots in a separate private Git repository using local \texttt{age} encryption. The attestation records only a repository-relative locator trailer (keeping private archive URLs and public keys out of code history), and signoff still succeeds if upload fails. The reference implementation and 13-vector conformance suite (\texttt{conformance/}) are MIT-licensed. Releases are archived on Zenodo under concept DOI \texttt{10.5281/zenodo.22683016} \cite{gitSignoff2026}. GSA remains an evolving draft specification intended to support interoperable records of human comprehension interviews and risk acceptance.
+
+\begin{figure}[t]
+\centering
+\fbox{\begin{minipage}{0.94\linewidth}
+{\ttfamily\scriptsize
+[SIGNOFF <short-sha>]: human comprehension and risk attestation\\[2pt]
+Signoff-Spec-Version: 1.0\\
+Signoff-Status: VERIFIED\_BY\_HUMAN\\
+Signoff-Timestamp: <ISO-8601 UTC>\\
+Signoff-Base-SHA: <40-hex>\\
+Signoff-Reviewed-Commit-SHA: <40-hex>\\
+Signoff-Reviewed-Tree-SHA: <40-hex>\\
+Signoff-Harness-ID: <claude-code | antigravity-cli | codex-cli | generic-file | unknown>\\
+Signoff-Conversation-ID: <session-id | unavailable>\\
+Signoff-Transcript-Digest: sha256:<64-hex>\\
+Signoff-Transcript-Bytes: <byte count>\\
+Signoff-Tradeoff: <one trailer per accepted item | none>\\
+Signoff-Risk: <one trailer per accepted item | none>\\
+Signoff-Verified-By: <confirmed email>\\
+Signoff-Agent: harness=<id>/<ver> model=<id> reasoning=<level>\\
+\hspace*{1em}interview=<cursory|standard|skeptical>/<profile-id>[/sha256:<12-hex>]
+}
+\end{minipage}}
+\caption{Structure of a GSA v1.0 attestation, recorded identically in an empty Git commit and in \texttt{refs/notes/signoff} (shown here for a transcript-backed review). A free-text summary paragraph may precede the trailer block, and an optional \texttt{Signoff-Transcript-Escrow} trailer follows \texttt{Signoff-Agent} when transcript escrow is used. \texttt{Signoff-Agent} is wrapped onto two lines here for display.}
+\label{fig:trailer}
+\end{figure}
+
+\section{Deployment observations}
+
+We used \texttt{git-signoff} in its own development (\url{https://github.com/jerrylin96/git-signoff}) and in the shared codebase behind two related studies using AI weather emulators to produce final-conditioned weather trajectories (\url{https://github.com/jerrylin96/rewinding-the-extremes}) \cite{Lin2026-ks, Lin2026-zi}. Making changes to that codebase during follow-up analysis and peer-review revisions illustrated two complementary roles of the \texttt{git-signoff} protocol:
+
+\begin{enumerate}
+\item recording scientific decisions alongside their accepted trade-offs and risks
+\item surfacing pre-existing silent-failure defects in code used for a submitted manuscript that had escaped earlier reviews and automated tests
+\end{enumerate}
+
+First, while auditing a tropical-cyclone tracking fix, we found that ensemble members with no detected storm at the unconditioned boundary (\emph{free-end}) frame had silently fallen back to their nearest valid frame (PR~\#5, \texttt{4232dab}). Removing that substitution across 46 to 208 of 1,000 members in Hurricane Ian and Superstorm Sandy shifted storm-position regression $R^2$ values (e.g., from 0.34 to 0.42 for Ian start-conditioned latitude) and required manuscript revisions. Although that defect was caught before signoff, the resulting 13-probe skeptical attestation (\texttt{358550c}) illustrates GSA's provenance role by recording the conditional-population trade-off alongside five remaining unguarded assumptions in version history.
+
+Second, in scripts comparing the autoregressive emulator \texttt{Rewind-AR} (\texttt{makani}) to the video-diffusion model \texttt{cBottle-video} (\texttt{cBottle}), the coding agent developed the comparison suite in a cloud sandbox that lacked the dependencies needed to run \texttt{cBottle-video}'s HEALPix regridding stack (PyTorch and NVIDIA's \texttt{earth2studio}). To support testing in that lightweight environment, the agent gave the comparison scripts a \texttt{makani}-only fallback, but implemented it so that any nonexistent or empty-string \texttt{cBottle} path printed a warning to \texttt{stderr}, exited with status~0, and overwrote two-model comparison outputs with single-model results. During the skeptical signoff interview for a later pull request (PR~\#7, attested at \texttt{00e5a61}), probing failure loudness exposed this fallback and prompted explicit runtime guards (\texttt{9fe8c5f}, \texttt{d1ca923}) before merge.
+
+Although the deployment evidence discussed above is anecdotal, we believe that catching mistakes and hidden assumptions through deliberate and traceable review is fundamental to supporting trust and accountability for science and engineering.
+
+\section{Limitations and points for discussion}
+
+An attestation of comprehension carries an inherent risk of overclaiming, so GSA defines an explicit trust boundary. It is not an unforgeable proof of human cognition. A reviewer can answer prompts using another AI agent, and cryptography cannot prevent proxy responses. Any human or compromised agent with repository push access can also fabricate a structurally valid attestation. A GPG or SSH commit signature authenticates control of a key rather than proving unassisted human engagement. Even in a good-faith session, interviewer mistakes, leading questions, and shared blind spots between the coding agent and the interviewing model bound what a passing interview establishes. Likewise, \texttt{git-signoff} does not prove that code or scientific conclusions are correct, since tests at the research frontier provide at best a partial oracle.
+
+What the protocol provides is an explicit, attributable, timestamped record of a declared interview outcome and the trade-offs and risks the reviewer accepted. That record makes risk acceptance visible in version history and gives post-incident review a concrete starting point. Transcript auditing depends on retaining the recorded snapshot bytes. With a successful escrow upload, an authorized reader can recover the snapshot after the local session log is lost and check its length and SHA-256 digest against the Git attestation. This requires continued access to the private archive and a matching decryption key.
+
+Whether the workflow improves comprehension, retention, or defect detection over standard review remains an open empirical question requiring independent evaluation, such as unseen prediction tasks and delayed retention checks, weighed against time, accessibility, and privacy costs. Finally, introducing a merge gate incentivizes accountability and transparency in research coding, but it does not reduce the underlying review burden of agent-authored code. In early use, it has usually slowed merge velocity. That slowdown is an intentional trade-off aimed at workflows where silent analytical errors cost more than review latency.
+
+\paragraph*{Version history.}
+An earlier version of this paper was accepted and presented as a poster at BayLearn 2026.
+
+\section*{Funding}
+
+J.L. was supported by the DOE Office of Science through the Program for Climate Model Diagnosis and Intercomparison (PCMDI).
+
+\section*{Use of Generative AI and AI-Assisted Technologies}
+
+Multiple versions of Claude Opus in Claude Code Web, ChatGPT in Codex, and Gemini in Google Antigravity were used to create the software for \texttt{git-signoff}. In terms of writing this manuscript, Claude Opus 4.6 in Claude Code was used to draft an initial structure, and Gemini 4 Carbon in Google Antigravity was used to assist in editing for clarity and correctness. Arena.ai was used to iterate on the wording of overly complex sentences. Jerry Lin takes responsibility for and claims ownership over the contents of this manuscript and the associated codebase.
+
+\section*{Competing Interests}
+
+The authors declare no competing interests.
+
+
+{\small
+\bibliographystyle{unsrtnat}
+\bibliography{references}
+}
+
+\end{document}

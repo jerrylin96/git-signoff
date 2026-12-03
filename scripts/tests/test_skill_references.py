@@ -169,7 +169,7 @@ def test_skill_folder_is_self_contained():
                 errors.append(f"In {rel}: link '{target}' escapes skills/git-signoff")
 
     py_files = sorted(glob.glob(os.path.join(signoff_dir, "**/*.py"), recursive=True))
-    assert {os.path.basename(p) for p in py_files} == {"attest.py", "verify_signoff.py"}, py_files
+    assert {os.path.basename(p) for p in py_files} == {"attest.py", "verify_signoff.py", "escrow.py"}, py_files
     siblings = {os.path.splitext(os.path.basename(p))[0] for p in py_files}
     import ast
 

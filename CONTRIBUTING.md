@@ -7,7 +7,7 @@ and how the project's own gate applies to its own branches.
 
 | Path | What it is |
 |---|---|
-| `skills/git-signoff/` | The vendored skill folder adopters copy: `SKILL.md` (interview prompt), `attest.py` (deterministic producer), `verify_signoff.py` (verifier), `HARNESSES.md`, `profiles/`, `specs/`. Everything an adopter runs is in here, standard library only. |
+| `skills/git-signoff/` | The vendored skill folder adopters copy: `SKILL.md` (interview prompt), `attest.py` (deterministic producer), `verify_signoff.py` (verifier), `escrow.py` and `ESCROW.md` (opt-in private Git transcript escrow), `HARNESSES.md`, `profiles/`, `specs/`. Every Python file in here uses the standard library only (`age` is invoked only when opting into escrow). |
 | `init.py` | Zero-touch initializer (curl-run, standard library). |
 | `verify/` | Composite GitHub Action wrapping the verifier, plus its README and `ruleset.json`. |
 | `conformance/` | Test vectors third-party implementations run against. |

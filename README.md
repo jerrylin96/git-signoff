@@ -80,10 +80,10 @@ Inside your repository root, run the zero-touch initializer (Python 3.10+ stdlib
 
 ```bash
 # Standard software engineering profile:
-curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v10/init.py -o /tmp/signoff-init.py && python3 /tmp/signoff-init.py
+curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v11/init.py -o /tmp/signoff-init.py && python3 /tmp/signoff-init.py
 
 # Scientific & research computing profile (math, physics, bio, climate, ML):
-curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v10/init.py -o /tmp/signoff-init.py && python3 /tmp/signoff-init.py --profile domain-science
+curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v11/init.py -o /tmp/signoff-init.py && python3 /tmp/signoff-init.py --profile domain-science
 ```
 
 The script automatically:
@@ -175,15 +175,16 @@ The verifier recomputes the SHA-256 digest and confirms it matches the git attes
 ## Installation
 
 One channel, everywhere: the skill is a self-contained folder — the
-interview prompt (`SKILL.md`), the deterministic producer (`attest.py`) and
-the verifier (`verify_signoff.py`), both standard-library Python — that lives
-*in the repository under review*. Committed once, `/git-signoff` works for
+interview prompt (`SKILL.md`), the deterministic producer (`attest.py`),
+the verifier (`verify_signoff.py`), and the optional transcript escrow helper
+(`escrow.py`), all standard-library Python — that lives *in the repository
+under review*. Committed once, `/git-signoff` works for
 every collaborator — no plugins, no marketplaces, no downloads, nothing
 account-scoped, nothing to pip-install.
 
 | Where you work | One-time action |
 |---|---|
-| **Any repository (Zero-touch)** | `curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v10/init.py -o /tmp/signoff-init.py && python3 /tmp/signoff-init.py` (use `--skill-target {auto,claude,agents,both}` to control destinations) |
+| **Any repository (Zero-touch)** | `curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v11/init.py -o /tmp/signoff-init.py && python3 /tmp/signoff-init.py` (use `--skill-target {auto,claude,agents,both}` to control destinations) |
 | **Any repository (manual)** | Copy this repo's `skills/git-signoff/` folder to `<your-repo>/.claude/skills/git-signoff/` (Claude Code) or `<your-repo>/.agents/skills/git-signoff/` (Antigravity, Codex, Cursor, etc.) and commit before running the initializer; an untracked skill destination now aborts as an unrelated working-tree change. Update by re-copying (or re-running the initializer) on new releases. |
 | **Other harnesses (Antigravity, Codex, Cursor, …)** | Same folder, cross-client convention: copy `skills/git-signoff/` into `.agents/skills/git-signoff` (or `.claude/skills/git-signoff`) and set the transcript adapter env vars — full matrix in [HARNESSES.md](skills/git-signoff/HARNESSES.md). |
 
@@ -298,14 +299,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # full history — attestations live in it
-      - uses: jerrylin96/git-signoff/verify@verify-v1.7
+      - uses: jerrylin96/git-signoff/verify@verify-v1.8
 ```
 
 Supports standard merge strategies: **2-parent PR merges** (verifies clean merge tree & attested PR head in `head` mode), **fast-forward merges** (`head` mode), **squash merges** (`history` mode; in `head` mode when base is unchanged), and **rebase merges** (`history` mode; in `head` mode, re-run `/git-signoff` after rebase). Enforce strictly with preconfigured [`ruleset.json`](verify/ruleset.json). Full setup & badge markdown: [`verify/`](verify/README.md).
 
 The protocol is harness-, model-, and vendor-neutral, and nothing is
 installed by name: the initializer is a curl-run script, and the skill folder
-carries the interview prompt plus two standard-library Python files. The
+carries the interview prompt and the standard-library Python helpers. The
 agent conducts the interview; **`attest.py`** does every mechanical step
 deterministically — it resolves the SHAs, snapshots the transcript once,
 requires an approval marker naming the reviewed commit to be present in that
@@ -346,7 +347,7 @@ automated `refs/notes/signoff` recovery, an openly licensed
 [conformance vectors](conformance/README.md) for third-party implementations, and a reviewed
 [transcript-escrow spec](skills/git-signoff/specs/gsa-escrow.md) whose
 privacy baseline is user-owned storage with client-side encryption.
-Cloud escrow implementation remains next.
+An opt-in [private Git escrow pilot](skills/git-signoff/ESCROW.md) adds local encryption and recovery.
 
 ## Development
 
@@ -378,7 +379,8 @@ Lin, J. (2026). git-signoff: Git Signoff Attestation (GSA) (v0.5.0) [Computer so
 ## License
 
 All software in this repository — `init.py`, the vendored skill folder
-(`attest.py`, `verify_signoff.py`, `SKILL.md`, profiles), the composite
+(`attest.py`, `verify_signoff.py`, `escrow.py`, `SKILL.md`, `ESCROW.md`,
+`HARNESSES.md`, profiles), the composite
 action under `verify/`, the conformance vectors, tests, and site — is
 [MIT](LICENSE) licensed. The three protocol documents under
 `skills/git-signoff/specs/` are licensed under the

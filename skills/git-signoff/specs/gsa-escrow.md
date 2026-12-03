@@ -1,7 +1,8 @@
 # Specification: GSA Transcript Escrow (Cloud & User-Owned Storage)
 
-**Document Version:** 1.0.1 (license only: relicensed from the Community Specification License 1.0 to the Apache License 2.0; no normative change. Previous: 1.0.0.)  
-**Status:** Reviewed Draft (Phase 5 Gate 2) — normative for future escrow implementations; **nothing in this document is built yet**, and the GSA core protocol ([gsa-core.md](gsa-core.md)) remains complete without it.  
+**Document Version:** 1.0.2 (§3.2–§3.3 aligned with the private Git pilot: `sha256:<64-hex>` recipient public-key fingerprints, repository-relative `refs/heads/gsa-escrow/<32-hex>` locators, and single-valued trailer enforcement. Previous: 1.0.1, license only: relicensed from the Community Specification License 1.0 to the Apache License 2.0; 1.0.0.)  
+**Status:** Reviewed Draft (Phase 5 Gate 2) — normative for escrow implementations. An opt-in [private Git pilot](../ESCROW.md) implements the user-owned Git target. Bucket storage and the operated registry remain proposals. The [GSA core protocol](gsa-core.md) operates independently.
+
 **Canonical Spec Location:** `skills/git-signoff/specs/gsa-escrow.md`  
 **Supersedes:** `gsa-cloud-concept.md` (removed per its own lifecycle note)  
 **License:** Copyright 2026 Jerry Lin. [Apache License, Version 2.0](LICENSE) (SPDX: `Apache-2.0`)  
@@ -99,33 +100,43 @@ practice and free-to-cheap at small scale:
 - **A bucket the user/org owns** (S3, R2, GCS, MinIO): layout
   `<prefix>/<reviewed-commit-sha>/<attestation-sha>.age` plus
   `<...>.manifest.json`.
-- **A private git repository or ref** the org controls (e.g.
-  `refs/signoff/transcripts` in a dedicated private repo): reuses existing
-  git auth and backup; blobs are the same `.age` payloads. Not the public
-  code repo — transcript access must be controllable independently of code
-  visibility (§2.1).
+- **A private git repository or ref** the org controls (e.g. per-attestation
+  `refs/heads/gsa-escrow/<id>` branches in a dedicated private SHA-1 repo):
+  reuses existing git auth and backup; each branch commit holds
+  `transcript.age` and `manifest.json`. Not the public code repo — transcript
+  access must be controllable independently of code visibility (§2.1).
 
 ### 3.3 Manifest and trailers
 
-The manifest is deliberately minimal (metadata is also leakage):
+The manifest is deliberately minimal (metadata is also leakage). Recipient
+entries record `sha256:<64-hex>` digests of the ASCII recipient public-key
+strings rather than raw public keys:
 
 ```json
 {
   "attestation_sha": "…40-hex…",
   "reviewed_commit_sha": "…40-hex…",
-  "transcript_digest": "sha256:…",
+  "transcript_digest": "sha256:…64-hex…",
   "transcript_bytes": 121474,
   "encryption": "age",
-  "recipients": ["age1…fingerprint-only…"]
+  "recipients": ["sha256:…64-hex…"]
 }
 ```
 
-The attestation MAY carry one optional trailer pointing at the escrow:
+The attestation MAY carry at most one optional single-valued trailer
+(gsa-core §2.3) locating the escrowed archive:
 
 ```text
+Signoff-Transcript-Escrow: refs/heads/gsa-escrow/0123456789abcdef0123456789abcdef
 Signoff-Transcript-Escrow: s3://lab-escrow/signoff/453c633…/…age
-Signoff-Transcript-Escrow: git+ssh://…/lab-escrow.git#refs/signoff/transcripts
 ```
+
+For the private Git target, the locator is a repository-relative ref
+(`refs/heads/gsa-escrow/<32-hex>`); the archive repository address comes only
+from trusted local configuration (`--escrow-config`) so private endpoints and
+recipient lists never appear in code-repository history. Legacy attestations
+without an escrow trailer MAY be archived later under
+`refs/heads/gsa-escrow/<40-hex-attestation-sha>`.
 
 The trailer is a locator, not a proof; verification is always the §3.4
 loop. Unreachable escrow does not invalidate the attestation — it returns
