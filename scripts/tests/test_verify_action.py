@@ -347,6 +347,28 @@ def test_base_reaches_the_verifier_through_env_never_spliced_into_the_script():
     assert "${{" not in step, "event values reach the shell as environment variables, not as script text"
 
 
+def test_base_step_reads_the_event_through_these_expressions():
+    """The step sees the event only through its env block, and a misspelled
+    expression is an empty string there, not an error: the step would quietly
+    choose another base. None of this runs on GitHub from here, so the names
+    are pinned to the fields of the webhook payloads."""
+    text = _action()
+    start = text.index(f"    - name: {BASE_STEP}\n")
+    block = text[start : text.index("      run: |", start)]
+    env = dict(line.strip().split(": ", 1) for line in block.splitlines() if "${{" in line)
+    assert env == {
+        "BASE_INPUT": "${{ inputs.base }}",
+        "TRUSTED_BRANCHES": "${{ inputs.trusted-branches }}",
+        "MODE": "${{ steps.resolve.outputs.mode }}",
+        "TARGET": "${{ steps.resolve.outputs.target }}",
+        "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+        "PUSH_BEFORE": "${{ github.event.before }}",
+        "PR_HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+        "MERGE_GROUP_BASE": "${{ github.event.merge_group.base_sha }}",
+        "MERGE_GROUP_BASE_REF": "${{ github.event.merge_group.base_ref }}",
+    }
+
+
 def _checkout_with_an_updated_branch(tmp_path, attested):
     """A runner's checkout (a clone of origin) of a repository where `feature`
     took GitHub's "Update branch" merge. Returns (checkout, feature tip, head)."""
