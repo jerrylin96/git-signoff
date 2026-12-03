@@ -996,13 +996,17 @@ def extract_attestation_trailers(repo, target, seen=None, depth=0):
                 if not validate_single(t) and _anchors(t, commit, tree):
                     return t
 
-    # 3. Check if target is a 2-parent merge commit
-    parents = git(repo, "log", "-1", "--format=%P", commit, check=False).stdout.split()
-    if len(parents) == 2 and parents[1] not in seen:
-        seen.add(parents[1])
-        p2_trailers = extract_attestation_trailers(repo, parents[1], seen=seen, depth=depth + 1)
-        if p2_trailers:
-            return p2_trailers
+    # 3. A merge commit has no attestation of its own, and parent order does
+    #    not say which side was reviewed (clean_merge_parents). A parent is
+    #    followed only when exactly one of the two is an attestation commit,
+    #    the rule escrow.resolve_snapshot follows; check_audit says so in its
+    #    report.
+    parent = _sole_attestation_parent(repo, commit, tree)
+    if parent and parent not in seen:
+        seen.add(parent)
+        found = extract_attestation_trailers(repo, parent, seen=seen, depth=depth + 1)
+        if found:
+            return found
 
     # 4. Fall back to scanning commit history (same evidence rule as check_head)
     for _, payload, sha in history_payloads(repo, commit):
@@ -1013,11 +1017,44 @@ def extract_attestation_trailers(repo, target, seen=None, depth=0):
     return None
 
 
+def _sole_attestation_parent(repo, commit, tree):
+    """The one parent of clean merge `commit` that is an attestation commit;
+    None when `commit` is no clean 2-parent merge, or none or both of its
+    parents are attestation commits."""
+    parents, _ = clean_merge_parents(repo, commit, tree)
+    attested = [
+        parent
+        for parent in parents or ()
+        if SUBJECT_RE.match(git(repo, "log", "-1", "--format=%B", parent, check=False).stdout)
+    ]
+    return attested[0] if len(attested) == 1 else None
+
+
+def _audited_through_a_merge(repo, target, trailers):
+    """A report line for an attestation that covers neither the audited commit
+    nor its tree: it was reached through a merge parent. None otherwise."""
+    commit = git(repo, "rev-parse", f"{target}^{{commit}}", check=False).stdout.strip()
+    tree = git(repo, "rev-parse", f"{commit}^{{tree}}", check=False).stdout.strip() if commit else ""
+    if not commit or _anchors(trailers, commit, tree):
+        return None
+    reviewed = trailers.get("Signoff-Reviewed-Commit-SHA", ["?"])[0]
+    return (f"  Attestation of {reviewed[:7]}, reached through one parent of merge commit {commit[:7]}; "
+            "the other parent is not covered by it")
+
+
 def check_audit(repo, target="HEAD", export_path=None):
     """Audit local transcript against signoff trailers on target."""
     trailers = extract_attestation_trailers(repo, target)
     if not trailers:
-        return False, [f"FAIL: No signoff attestation found for {target}"]
+        lines = [f"FAIL: No signoff attestation found for {target}"]
+        commit = git(repo, "rev-parse", f"{target}^{{commit}}", check=False).stdout.strip()
+        if commit and len(git(repo, "log", "-1", "--format=%P", commit, check=False).stdout.split()) > 1:
+            lines.append(
+                f"  {commit[:7]} is a merge commit without an attestation of its own, and not exactly one of its "
+                "parents is an attestation commit; name the attestation commit to audit"
+            )
+        return False, lines
+    through_merge = _audited_through_a_merge(repo, target, trailers)
 
     errs = validate_single(trailers)
     if errs:
@@ -1026,7 +1063,8 @@ def check_audit(repo, target="HEAD", export_path=None):
     status = trailers.get("Signoff-Status", [""])[0]
     if status == "VERIFIED_BY_HUMAN_NO_TRANSCRIPT_DIGEST":
         return True, [
-            f"[NOTICE] Attestation for {target} verified without transcript digest (status: {status})."
+            f"[NOTICE] Attestation for {target} verified without transcript digest (status: {status}).",
+            *([through_merge] if through_merge else []),
         ]
 
     conv_id = trailers.get("Signoff-Conversation-ID", [""])[0]
@@ -1128,7 +1166,8 @@ def check_audit(repo, target="HEAD", export_path=None):
 
     if actual_digest != expected_digest:
         return False, [
-            f"❌ MISMATCH: Transcript SHA-256 {actual_digest} does not match trailer {expected_digest}"
+            f"❌ MISMATCH: Transcript SHA-256 {actual_digest} does not match trailer {expected_digest}",
+            *([through_merge] if through_merge else []),
         ]
 
     if export_path:
@@ -1138,6 +1177,7 @@ def check_audit(repo, target="HEAD", export_path=None):
 
     lines = [
         f"✅ VALID MATCH: Transcript SHA-256 matches {expected_digest}",
+        *([through_merge] if through_merge else []),
         f"  Harness: {harness_id}",
         f"  Conversation ID: {conv_id}",
         f"  Bytes verified: {len(raw_bytes)}",

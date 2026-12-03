@@ -87,7 +87,10 @@ note. For a clean two-parent merge without a matching escrow note, recovery
 checks the merge tree and follows a parent only when exactly one parent is an
 attestation commit; the output then says the transcript covers that parent and
 not the other. A merge does not record which side was reviewed, so recovery
-never picks one by position. After a fresh clone, fetch the notes into the verifier's mirror with
+never picks one by position. Only attestation commits are weighed: a parent
+whose sign-off exists as a note alone is not followed, and where the other
+parent is an attestation commit the transcript recovered is that one's, as the
+output says. Name the commit you mean in that case. After a fresh clone, fetch the notes into the verifier's mirror with
 `git fetch origin +refs/notes/signoff:refs/notes/signoff-verify` if using this
 path. For ambiguous or merged notes, or a merge with no or two attestation
 parents, use the original attestation commit.

@@ -1449,6 +1449,85 @@ def test_check_audit_valid_match(repo, tmp_path, monkeypatch):
     assert expected_digest in combined
 
 
+def _attested_with_transcript(repo, name, transcript, start="main"):
+    """Cut `name` from `start`, add one commit and an attestation commit whose
+    digest is that of `transcript`. Returns the attestation commit."""
+    git(repo, "checkout", "-q", "-b", name, start)
+    reviewed = commit_file(repo, f"{name}.txt", f"{name} work", f"work on {name}")
+    digest = f"sha256:{hashlib.sha256(transcript).hexdigest()}"
+    message = audit_attestation_message(
+        reviewed, _sha(repo, "HEAD^{tree}"), conv_id=name, digest=digest, nbytes=str(len(transcript))
+    )
+    git(repo, "commit", "-q", "--allow-empty", "-m", message)
+    return _sha(repo)
+
+
+def test_check_audit_does_not_pick_a_merge_parent_by_position(repo, tmp_path, monkeypatch):
+    """A merge commit has no transcript of its own, and parent order does not
+    say which side was reviewed. --audit followed the second parent: after
+    `git merge main` that is main, so it audited whichever pull request main
+    had merged last, for an attested branch and for an unreviewed one alike."""
+    start = _sha(repo, "main")
+    mine, theirs = tmp_path / "mine.jsonl", tmp_path / "theirs.jsonl"
+    mine.write_bytes(b"my interview\n")
+    theirs.write_bytes(b"the interview of another pull request\n")
+    _attested_with_transcript(repo, "other", theirs.read_bytes())
+    landed = _merge(repo, "main", "other", "Merge pull request #1")
+
+    # The landing of an up-to-date pull request holds the reviewed tree: that
+    # attestation covers it, whichever parent it is.
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(theirs))
+    ok, lines = verify_signoff.check_audit(str(repo), landed)
+    assert ok, lines
+    assert "VALID MATCH" in lines[0] and not any("merge commit" in line for line in lines)
+
+    # An attested branch that merged main in is audited against its own interview...
+    attestation = _attested_with_transcript(repo, "feature", mine.read_bytes(), start=start)
+    reviewed = _sha(repo, f"{attestation}~1")
+    updated = _merge(repo, "feature", "main", "Merge branch 'main' into feature")
+    assert git(repo, "log", "-1", "--format=%P", updated).stdout.split() == [attestation, landed]
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(mine))
+    ok, lines = verify_signoff.check_audit(str(repo), updated)
+    assert ok, lines
+    assert "VALID MATCH" in lines[0]
+    assert lines[1] == (
+        f"  Attestation of {reviewed[:7]}, reached through one parent of merge commit {updated[:7]}; "
+        "the other parent is not covered by it"
+    )
+    # ...and not against the other pull request's.
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(theirs))
+    ok, lines = verify_signoff.check_audit(str(repo), updated)
+    assert not ok
+    assert "MISMATCH" in lines[0] and lines[1].startswith(f"  Attestation of {reviewed[:7]}, reached through")
+
+    # An unreviewed branch that merged main in has no attestation to audit.
+    git(repo, "checkout", "-q", "-b", "unreviewed", start)
+    commit_file(repo, "unreviewed.txt", "unreviewed work", "work nobody reviewed")
+    sneaked = _merge(repo, "unreviewed", "main", "Merge branch 'main' into unreviewed")
+    ok, lines = verify_signoff.check_audit(str(repo), sneaked)
+    assert not ok
+    assert lines == [
+        f"FAIL: No signoff attestation found for {sneaked}",
+        f"  {sneaked[:7]} is a merge commit without an attestation of its own, and not exactly one of its parents "
+        "is an attestation commit; name the attestation commit to audit",
+    ]
+
+
+def test_check_audit_does_not_choose_between_two_attested_parents(repo, tmp_path, monkeypatch):
+    start = _sha(repo, "main")
+    transcript = tmp_path / "left.jsonl"
+    transcript.write_bytes(b"the left interview\n")
+    left = _attested_with_transcript(repo, "left", transcript.read_bytes())
+    _attested_with_transcript(repo, "right", b"the right interview\n", start=start)
+    both = _merge(repo, "left", "right", "Merge branch 'right' into left")
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(transcript))
+    ok, lines = verify_signoff.check_audit(str(repo), both)
+    assert not ok
+    assert lines[0] == f"FAIL: No signoff attestation found for {both}"
+    ok, lines = verify_signoff.check_audit(str(repo), left)
+    assert ok, lines
+
+
 def test_check_audit_export(repo, tmp_path, monkeypatch):
     t_file = tmp_path / "transcript.jsonl"
     raw_content = b'{"msg": "first"}\n{"msg": "second"}\n'
