@@ -780,6 +780,29 @@ def test_head_mode_fails_when_git_cannot_decide_ancestry(repo, monkeypatch):
     assert lines == [f"FAIL: merge commit {merged[:7]} could not check ancestry of {before[:7]} and {pr_head[:7]}"]
 
 
+def test_head_mode_fails_when_git_cannot_tell_whether_a_merge_is_redundant(repo, monkeypatch):
+    """Before it compares trees, the clean-merge check asks whether the second
+    parent is already contained in the first. No answer to that is a failure
+    as well, even though both parents are attested and every later check would
+    pass."""
+    left = _branch_with_work(repo, "left", attested=True)
+    right = _branch_with_work(repo, "right", attested=True)
+    merged = _merge(repo, "left", "right")
+    ok, lines = verify_signoff.check_head(str(repo), merged)
+    assert ok, lines
+    real = verify_signoff.git
+
+    def fake(repo_path, *args, check=True):
+        if args == ("merge-base", "--is-ancestor", right, left):
+            return subprocess.CompletedProcess(args, 128, "", "fatal: could not parse commit")
+        return real(repo_path, *args, check=check)
+
+    monkeypatch.setattr(verify_signoff, "git", fake)
+    ok, lines = verify_signoff.check_head(str(repo), merged)
+    assert not ok
+    assert lines == [f"FAIL: merge commit {merged[:7]} could not check ancestry of {left[:7]} and {right[:7]}"]
+
+
 def test_head_mode_follows_update_branch_merges_below_the_target(repo):
     attested = _branch_with_work(repo, "feature", attested=True)
     for n in (1, 2):
@@ -898,6 +921,58 @@ def test_head_mode_a_parent_that_follows_its_attestation_through_empty_commits_s
         f"  PASS: {rerun[:7]} attested via commit {attestation[:7]} "
         "(reviewed tree, only empty commits since the attestation)"
     )
+
+
+def test_head_mode_does_not_take_a_failed_log_for_no_commits_since_the_attestation(repo, monkeypatch):
+    """The empty-commit exception reads the commits between the attestation
+    and the merge parent. When git cannot list them, nothing is known about
+    them, and that is not the same as there being none."""
+    _branch_with_work(repo, "feature", attested=True)
+    attestation = _sha(repo)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
+    rerun = _sha(repo)
+    _advance_main(repo)
+    updated = _merge(repo, "feature", "main", "Merge branch 'main' into feature")
+    ok, lines = verify_signoff.check_head(str(repo), updated, base="main")
+    assert ok, lines
+    real = verify_signoff.git
+
+    def fake(repo_path, *args, check=True):
+        if args[0] == "log" and args[-1] == f"{attestation}..{rerun}":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: bad object")
+        return real(repo_path, *args, check=check)
+
+    monkeypatch.setattr(verify_signoff, "git", fake)
+    ok, lines = verify_signoff.check_head(str(repo), updated, base="main")
+    assert not ok
+    assert lines[:2] == [
+        f"FAIL: merge commit {updated[:7]} parent {rerun[:7]} is neither attested nor part of base main",
+        f"  FAIL: {rerun[:7]} is covered only by its reviewed tree (commit {attestation[:7]}); a merge parent must be "
+        "attested as a commit, because its history decides what the merge produces",
+    ]
+
+
+def test_head_mode_the_empty_commit_exception_does_not_reach_across_a_merge(repo):
+    """Between the attestation and the merge parent only one-parent commits
+    count as empty. A merge on the way joins a second history to the parent,
+    even when every commit it brings holds the reviewed tree, as the squashed
+    copy of the branch does here."""
+    start = _sha(repo, "main")
+    _branch_with_work(repo, "feature", attested=True)
+    attestation = _sha(repo)
+    reviewed = _sha(repo, "feature~1")
+    squashed = _reviewed_tree_on(repo, reviewed, start)
+    joined = _merge(repo, "feature", squashed, "Merge the squashed copy into feature")
+    assert _sha(repo, f"{joined}^{{tree}}") == _sha(repo, f"{reviewed}^{{tree}}")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
+    tip = _sha(repo)
+    _advance_main(repo)
+    updated = _merge(repo, "feature", "main", "Merge branch 'main' into feature")
+
+    ok, lines = verify_signoff.check_head(str(repo), updated, base="main")
+    assert not ok
+    assert lines[0] == f"FAIL: merge commit {updated[:7]} parent {tip[:7]} is neither attested nor part of base main"
+    assert lines[1].startswith(f"  FAIL: {tip[:7]} is covered only by its reviewed tree (commit {attestation[:7]})")
 
 
 def test_head_mode_a_revert_to_the_reviewed_tree_does_not_carry_a_merge_parent(repo):
