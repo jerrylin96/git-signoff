@@ -21,8 +21,10 @@ Two modes:
            is accounted for: already part of --base (below), attested as a
            commit, or, for HEAD^1, an ancestor of HEAD^2 (the merge is then
            HEAD^2's tree and adds nothing to it). The reviewed tree alone
-           covers the target itself (a squash merge), never a merge parent,
-           whose history decides what the merge produces (see _check_head).
+           covers the target itself (a squash merge, or a merge commit of
+           an up-to-date branch, which has that branch's tree), never a
+           merge parent, whose history decides what the merge produces
+           (see _check_head).
   history  Verify that a ref's history carries valid attestations — the
            repo-badge check. Passes when at least --require valid
            attestations (default 1) are found.
@@ -57,6 +59,12 @@ statements attached to the very object being verified.
            `git merge main` record it first. Until verify-v1.8 the first
            parent was trusted by position, so merging the protected branch
            into unreviewed work passed the gate.
+           REV is a commit id, HEAD or a branch, with git's ^ and ~ after
+           it. A name that starts with refs/ is that ref and no other; a
+           short name is looked up among branches only, because git itself
+           would take a tag of the same name first, and a tag is whatever
+           the last person to push it says. Name a tag in full
+           (refs/tags/NAME). A name two refs answer to is refused.
 
 Exit 0 on pass, 1 on fail. No dependencies beyond Python 3.10+ and git;
 copy this file anywhere or run it via the companion composite action
@@ -483,6 +491,53 @@ def _is_ancestor(repo, commit, of):
     return {0: True, 1: False}.get(ancestry.returncode)
 
 
+_REVISION_SUFFIX_RE = re.compile(r"\^|~|:|@\{")
+
+
+def _resolve_base(repo, base, label):
+    """(commit, None) for the revision `--base` names, or (None, why not).
+
+    git reads a short name through a list of places and takes the first that
+    exists: refs/NAME, refs/tags/NAME, refs/heads/NAME, refs/remotes/NAME. A
+    tag therefore wins over a branch of the same name, and a full name that
+    does not exist is tried again under refs/tags/. The base is the history
+    nobody has to attest, so neither may happen quietly: whoever can push a
+    tag called origin/main would choose it. Here a name that starts with refs/
+    is that ref or nothing, a short name is looked up among branches only (a
+    tag is named in full), and a name two refs answer to is refused."""
+    missing = f"--base {label} does not name a commit in this checkout"
+
+    def commit_of(revision):
+        found = git(repo, "rev-parse", "--verify", "-q", "--end-of-options", f"{revision}^{{commit}}", check=False)
+        sha = found.stdout.strip() if found.returncode == 0 else ""
+        return (sha, None) if sha else (None, missing)
+
+    cut = _REVISION_SUFFIX_RE.search(base)
+    name, suffix = (base[: cut.start()], base[cut.start() :]) if cut else (base, "")
+    if name in ("", "HEAD", "@") or SHA_RE.match(name):
+        return commit_of(base)  # HEAD and a full object id are read before any ref
+    if name.startswith("refs/"):
+        candidates = [name]
+    else:
+        candidates = [f"refs/{name}", f"refs/heads/{name}", f"refs/remotes/{name}", f"refs/remotes/{name}/HEAD"]
+    tag = f"refs/tags/{name}"
+    listed = git(repo, "for-each-ref", "--format=%(refname)", *candidates, tag, check=False)
+    if listed.returncode != 0:
+        return None, f"git could not list the refs --base {label} may name"
+    existing = set(listed.stdout.split())  # a pattern also lists what lies below it
+    found = [ref for ref in candidates if ref in existing]
+    if len(found) > 1:
+        return None, f"--base {label} is ambiguous in this checkout ({', '.join(found)}); name one of them in full"
+    if found:
+        return commit_of(found[0] + suffix)
+    if name.startswith("refs/"):
+        return None, missing
+    if tag in existing:
+        return None, (f"--base {label} names only a tag in this checkout "
+                      f"(a tag is a base under its full name, {tag})")
+    return commit_of(base)  # no ref of that name: an object id, abbreviated or described
+
+
 class _HeadRun:
     """What one head-mode run carries from the target down into merge parents:
     the trusted base, and the verdict already reached for each commit.
@@ -504,11 +559,9 @@ class _HeadRun:
         if not base:
             self.gap = "no trusted base was given (--base)"
             return
-        resolved = git(repo, "rev-parse", "--verify", "-q", "--end-of-options", f"{base}^{{commit}}", check=False)
-        if resolved.returncode != 0 or not resolved.stdout.strip():
-            self.gap = f"--base {self.label} does not name a commit in this checkout"
+        sha, self.gap = _resolve_base(repo, base, self.label)
+        if not sha:
             return
-        sha = resolved.stdout.strip()
         # A base that already contains the target contains both sides of every
         # merge in it, so it can no longer say which side was new: verifying a
         # branch against its own tip would pass any merge with no attestation.
@@ -536,7 +589,9 @@ def check_head(repo, target, scan_refs=(), base=None):
     covered when its tree is the clean merge of its parents and every parent is
     accounted for: attested as a commit (see _check_head), already part of
     `base`, or (the first parent) an ancestor of the second, to which the
-    merge then adds nothing. No parent is trusted for its position.
+    merge then adds nothing. No parent is trusted for its position. A clean
+    merge that is the target is also covered the way any target is, when its
+    own tree is a reviewed tree.
 
     `scan_refs`: additional refs whose sound attestation commits may anchor the
     target by tree (verify-v1.5; see the module docstring for what that means).
@@ -602,7 +657,8 @@ def _check_head(repo, target, scan_refs, run, depth):
 
     The target itself may be covered by its reviewed tree alone: the tree is
     the state that was reviewed, whichever commit holds it (a squash merge
-    holds it in a new one). A merge parent may not. What a merge produces
+    holds it in a new one, a merge commit of an up-to-date branch in another).
+    A merge parent may not. What a merge produces
     depends on its parents' histories, which decide the merge base; a tree
     records no history, and a commit built by hand around a reviewed tree has
     whatever history its author gave it. So below the target an attestation
@@ -653,8 +709,14 @@ def _check_head(repo, target, scan_refs, run, depth):
     parents, error = clean_merge_parents(repo, commit, tree)
     if error:
         return False, [error]
+    as_merge = None
     if parents:
-        return _check_merge(repo, commit, parents, scan_refs, run, depth)
+        as_merge = _check_merge(repo, commit, parents, scan_refs, run, depth)
+        if as_merge[0] or as_parent:
+            return as_merge
+        # The target is a clean merge with a parent that is not accounted for.
+        # It may still hold a reviewed tree itself, as any target may: a merge
+        # of an up-to-date branch has that branch's tree.
 
     # Log lookup (§5.1 steps 2–3): an attestation commit is evidence only when
     # its object corroborates its trailers — see commit_evidence.
@@ -675,6 +737,8 @@ def _check_head(repo, target, scan_refs, run, depth):
                 f"  {describe(trailers)}",
             ]
 
+    if as_merge:
+        return as_merge
     if as_parent and not tree_only:
         tree_only = (_anchoring_note_attestation(repo, commit, tree) or (None,))[0]
     if tree_only:
@@ -1153,7 +1217,8 @@ def main(argv=None):
         metavar="REV",
         help="head mode: history that needs no attestation of its own, such as the pull request's target branch or "
         "the branch tip before a push. A merge commit passes when each parent is attested as a commit, already part "
-        "of it, or (the first parent) an ancestor of the second",
+        "of it, or (the first parent) an ancestor of the second. REV is a commit id, HEAD or a branch (with ^ or ~); "
+        "a name starting with refs/ is that exact ref, and a tag is named in full (refs/tags/NAME)",
     )
     p.add_argument("--version", action="version", version=f"verify_signoff.py {VERIFIER_PIN}")
     p.add_argument(

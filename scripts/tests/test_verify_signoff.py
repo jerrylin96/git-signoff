@@ -745,6 +745,133 @@ def test_head_mode_treats_an_unresolvable_base_as_no_base(repo):
     )
 
 
+def _unreviewed_work_merged_with_an_attested_branch(repo):
+    """main as origin has it (refs/remotes/origin/main), and a merge of an
+    unreviewed branch with an attested one. Only a base that holds the
+    unreviewed branch can pass it. Returns (merge, unreviewed tip)."""
+    git(repo, "update-ref", "refs/remotes/origin/main", _sha(repo, "main"))
+    unreviewed = _branch_with_work(repo, "feature", attested=False)
+    _branch_with_work(repo, "other", attested=True)
+    return _merge(repo, "feature", "other", "Merge branch 'other' into feature"), unreviewed
+
+
+def test_head_mode_a_tag_cannot_stand_in_for_the_branch_a_base_names(repo):
+    """git looks a short name such as origin/main up in a list of places and
+    takes a tag of that name before a branch. Whoever can push a tag would
+    choose the base that way, so a short name means a branch here and a tag is
+    named in full."""
+    merged, unreviewed = _unreviewed_work_merged_with_an_attested_branch(repo)
+    fails_against_main = (
+        f"FAIL: merge commit {merged[:7]} parent {unreviewed[:7]} is neither attested nor part of base origin/main"
+    )
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="origin/main")
+    assert not ok
+    assert lines[0] == fails_against_main
+
+    git(repo, "tag", "origin/main", unreviewed)
+    assert _sha(repo, "origin/main") == unreviewed  # what git itself now makes of the name
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="origin/main")
+    assert not ok
+    assert lines[0] == fails_against_main  # the branch, as before
+
+    # In a checkout that never fetched the branch, the tag is all there is.
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="origin/main")
+    assert not ok
+    assert lines[0] == (
+        f"FAIL: merge commit {merged[:7]} parent {unreviewed[:7]} is not attested, and --base origin/main names "
+        "only a tag in this checkout (a tag is a base under its full name, refs/tags/origin/main)"
+    )
+    # Named in full, the tag is what the caller asked for.
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="refs/tags/origin/main")
+    assert ok, lines
+
+
+def test_head_mode_takes_a_full_ref_name_for_that_ref_only(repo):
+    """refs/remotes/origin/main is what the action passes. Where that branch
+    was not fetched, git's lookup goes on to refs/tags/refs/remotes/origin/main;
+    the base does not."""
+    merged, unreviewed = _unreviewed_work_merged_with_an_attested_branch(repo)
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    git(repo, "update-ref", "refs/tags/refs/remotes/origin/main", unreviewed)
+    assert _sha(repo, "refs/remotes/origin/main") == unreviewed  # git's own answer
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="refs/remotes/origin/main")
+    assert not ok
+    assert lines[0] == (
+        f"FAIL: merge commit {merged[:7]} parent {unreviewed[:7]} is not attested, "
+        "and --base refs/remotes/origin/main does not name a commit in this checkout"
+    )
+
+
+def test_head_mode_refuses_a_base_that_two_branches_answer_to(repo):
+    merged, unreviewed = _unreviewed_work_merged_with_an_attested_branch(repo)
+    git(repo, "branch", "origin/main", unreviewed)  # a local branch named like the remote one
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="origin/main")
+    assert not ok
+    assert lines[0] == (
+        f"FAIL: merge commit {merged[:7]} parent {unreviewed[:7]} is not attested, and --base origin/main is "
+        "ambiguous in this checkout (refs/heads/origin/main, refs/remotes/origin/main); name one of them in full"
+    )
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "{before}",
+        "{before:.12}",
+        "{merged}^1",
+        "HEAD^1",
+        "@~1",
+        "main^1",
+        "heads/main^1",
+        "refs/heads/main^",
+        "origin/main",
+        "remotes/origin/main",
+        "refs/remotes/origin/main",
+        "origin",
+        "tags/before-the-merge",
+        "refs/tags/before-the-merge",
+        "refs/tags/before-the-merge^{{commit}}",
+    ],
+)
+def test_head_mode_reads_a_base_in_the_usual_spellings(repo, spelling):
+    _branch_with_work(repo, "feature", attested=True)
+    before = _advance_main(repo)
+    git(repo, "update-ref", "refs/remotes/origin/main", before)
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    git(repo, "tag", "-a", "-m", "an annotated tag", "before-the-merge", before)
+    merged = _merge(repo, "main", "feature")
+    base = spelling.format(before=before, merged=merged)
+    ok, lines = verify_signoff.check_head(str(repo), merged, base=base)
+    assert ok, lines
+    label = before[:7] if base == before else base
+    assert lines[0].startswith(f"PASS: merge commit {merged[:7]} is a clean merge of {before[:7]} (in base {label})")
+
+
+def test_head_mode_does_not_guess_a_base_when_git_cannot_list_refs(repo, monkeypatch):
+    """Which ref a name means is read from the list of refs. Without the list
+    the name means nothing, rather than whatever git's own lookup would pick."""
+    _branch_with_work(repo, "feature", attested=True)
+    before = _advance_main(repo)
+    merged = _merge(repo, "main", "feature")
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="main^1")
+    assert ok, lines
+    real = verify_signoff.git
+
+    def fake(repo_path, *args, check=True):
+        if args[0] == "for-each-ref":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: bad ref")
+        return real(repo_path, *args, check=check)
+
+    monkeypatch.setattr(verify_signoff, "git", fake)
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="main^1")
+    assert not ok
+    assert lines[0] == (
+        f"FAIL: merge commit {merged[:7]} parent {before[:7]} is not attested, "
+        "and git could not list the refs --base main^1 may name"
+    )
+
+
 def test_head_mode_fails_when_git_cannot_decide_ancestry(repo, monkeypatch):
     """`git merge-base --is-ancestor` answers 0 or 1; anything else (a shallow
     or damaged checkout) is no answer, and no answer is never a pass."""
@@ -888,6 +1015,65 @@ def test_head_mode_a_reviewed_tree_does_not_carry_a_merge_parent(repo, evidence)
     assert lines[0] == f"FAIL: merge commit {merged[:7]} parent {stand_in[:7]} is neither attested nor part of base main"
     assert lines[1].startswith(f"  FAIL: {stand_in[:7]} is covered only by its reviewed tree (")
     assert "a merge parent must be attested as a commit" in lines[1]
+
+
+def test_head_mode_the_reviewed_tree_covers_a_merge_target_as_it_covers_any_other(repo):
+    """The target may be covered by its reviewed tree alone, whichever commit
+    holds it, and a merge commit holds it when the branch it merged was up to
+    date. Here the branch was changed and changed back after its interview, so
+    its tip is covered only by its tree and does not count as a merge parent.
+    But the merge is the target, and it is the reviewed state. No note says so
+    (a fork cannot push notes); the attestation commit in the history does."""
+    _branch_with_work(repo, "feature", attested=True)
+    attestation = _sha(repo)
+    commit_file(repo, "feature.txt", "feature work, changed", "a change after the interview")
+    tip = commit_file(repo, "feature.txt", "feature work", "and back")
+    before = _sha(repo, "main")
+    assert verify_signoff.check_head(str(repo), tip, base=before)[0]  # the pull request's head passes
+
+    landed = _merge(repo, "main", "feature", "Merge pull request #1")
+    assert _sha(repo, f"{landed}^{{tree}}") == _sha(repo, f"{attestation}^{{tree}}")
+    ok, lines = verify_signoff.check_head(str(repo), landed, base=before)
+    assert ok, lines
+    assert lines[0] == f"PASS: {landed[:7]} attested via commit {attestation[:7]} (reviewed tree)"
+
+    # Merged into a branch that has moved on, the result is not the reviewed
+    # state, and what it is depends on a history nobody reviewed.
+    git(repo, "checkout", "-q", "-b", "moved", before)
+    moved = commit_file(repo, "moved.txt", "moved on", "the target branch moves on")
+    behind = _merge(repo, "moved", "feature", "Merge pull request #1")
+    ok, lines = verify_signoff.check_head(str(repo), behind, base=moved)
+    assert not ok
+    assert lines[0] == f"FAIL: merge commit {behind[:7]} parent {tip[:7]} is neither attested nor part of base {moved[:7]}"
+    assert lines[1].startswith(f"  FAIL: {tip[:7]} is covered only by its reviewed tree (commit {attestation[:7]})")
+
+    # Below the target the first merge is a merge parent like any other: one
+    # push that delivers it together with a second pull request does not pass.
+    _branch_with_work(repo, "second", start=before, attested=True)
+    both = _merge(repo, "main", "second", "Merge pull request #2")
+    ok, lines = verify_signoff.check_head(str(repo), both, base=before)
+    assert not ok
+    assert lines[0] == f"FAIL: merge commit {both[:7]} parent {landed[:7]} is neither attested nor part of base {before[:7]}"
+
+
+def test_head_mode_a_merge_that_is_not_clean_is_not_looked_up_by_its_tree(repo):
+    """`git merge -s ours` keeps one side's tree and records the other side as
+    merged. On an attested branch that is the reviewed tree with main's newer
+    history joined to it: merged back, it undoes everything main has gained.
+    Without a note on that tree nothing covers such a commit."""
+    _branch_with_work(repo, "feature", attested=True)
+    _advance_main(repo)
+    git(repo, "checkout", "-q", "feature")
+    git(repo, "merge", "-q", "-s", "ours", "-m", "Merge branch 'main' into feature, keeping ours", "main")
+    ours = _sha(repo)
+    assert _sha(repo, "HEAD^{tree}") == _sha(repo, "HEAD^1^{tree}")
+    ok, lines = verify_signoff.check_head(str(repo), ours, base="main")
+    assert not ok
+    assert lines == [
+        f"FAIL: merge commit {ours[:7]} tree does not match clean 3-way merge of parents "
+        f"{_sha(repo, 'HEAD^1')[:7]} and {_sha(repo, 'main')[:7]} "
+        "(manual conflict resolution or unreviewed changes introduced in merge)"
+    ]
 
 
 def test_head_mode_a_note_that_names_the_parent_commit_attests_it_wherever_it_hangs(repo):
