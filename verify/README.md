@@ -233,6 +233,13 @@ not the default branch). Any other branch is work in progress, whatever
 GitHub's protection settings say about it; trusting its tip would pass an
 unreviewed branch as soon as its author merged the default branch into it.
 
+Being trusted describes a branch as a *base*. A pull request *from* one
+trusted branch into another (a release from `develop` into `main`) is checked
+like any other: what it carries beyond its target must be attested, and a tip
+that is covered only by its reviewed tree (a squash merge on `develop`) stops
+passing once the pull request is updated from its target. Run `/git-signoff`
+on the release branch when that check fails.
+
 | Event | Trusted base |
 |---|---|
 | `pull_request` into a trusted branch | that branch as GitHub merged it with the head for this event (the first parent of the test merge commit, `GITHUB_SHA`); in a checkout without that commit, the branch as fetched (`refs/remotes/origin/<branch>`) |
@@ -263,7 +270,7 @@ the time of the run.
 `verify_signoff.py` supports standard Git / GitHub merge workflows:
 
 - **Standard PR Merge (2-parent merge commit)**: When merging via GitHub's "Create a merge commit" button (or `git merge --no-ff`), `mode: head` verifies that `HEAD^{tree}` cleanly matches `git merge-tree --write-tree HEAD^1 HEAD^2`, that the merged branch `HEAD^2` is attested as a commit (it ends in the attestation commit `/git-signoff` wrote), and that `HEAD^1` is already part of the trusted base (the branch tip before the push). Any manual conflict resolution or unreviewed changes introduced during merge cause verification to fail.
-- **Update branch (the base merged into the pull request)**: The merge commit GitHub adds to a pull-request branch passes when the branch tip it was made from is attested as a commit and its other parent is already on the target branch. Signing off and then updating needs no new interview; updating a branch that was never attested does not make it pass.
+- **Update branch (the base merged into the pull request)**: The merge commit GitHub adds to a pull-request branch passes when the branch tip it was made from is attested as a commit and its other parent is already on the target branch. Signing off and then updating keeps the pull-request check green, and the pull request then lands attested as a merge commit. Landed by squash or rebase it does not: the commit that lands holds the updated tree, which no interview covered, so run `/git-signoff` on the updated branch first (*Squash Merge* and *Rebase Merge* below). Updating a branch that was never attested does not make it pass.
 - **Fast-Forward Merge**: Preserves the attestation commit directly at the branch tip, passing `mode: head`.
 - **Squash Merge**: In `mode: head`, the squashed tip passes when its tree was attested — via the note on the reviewed **tree** (gsa-core §2.5) or, since `verify-v1.5`, via the merged pull request's head under `scan-refs` — which holds when the base branch has not advanced. If the base has advanced, the squashed tree combines base and branch changes (a new code state), requiring `/git-signoff` to be re-run on the updated branch before merge.
 - **Rebase Merge**: GitHub drops intentionally empty commits during rebase-and-merge, so the attestation commit itself does not land; the rebased tip passes `mode: head` only via the reviewed tree (note or `scan-refs`), which holds when the base has not advanced. Rebasing onto an advanced base rewrites the code state, requiring `/git-signoff` to be re-run on the rebased branch before merge.
@@ -300,7 +307,10 @@ that same file. Copy it into any CI system; GitHub Actions is just the
 packaged path. Outside the action, pass `--base` yourself wherever the target
 can be a merge commit: the pull request's target branch, or the branch tip
 before the push. Name only history that changes through this check; a branch
-anyone can push to vouches for nothing.
+anyone can push to vouches for nothing. Name it by commit id or full ref name
+(`refs/remotes/origin/main`) where you can: a short name is read as a branch,
+never as a tag of the same name, and is refused when two branches answer to
+it.
 
 Running it is non-destructive to your signoff notes: it fetches origin's
 notes into an isolated mirror (`refs/notes/signoff-verify`) and never writes

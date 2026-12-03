@@ -34,8 +34,12 @@ dates on `origin`.
   `trusted-branches` are used that way, whatever protection GitHub reports
   for a branch; a pull request into, or a push or manual run on, any other
   ref is judged against the default branch. The step logs its choice and
-  warns about a shallow checkout. `init-v11` scaffolds `trusted-branches`
-  when the integration branch is not the repository's default branch.
+  warns about a shallow checkout. `--base` and `base` read a short name as a
+  branch, never as a tag of the same name (which git reads first), take a
+  name under `refs/` for that ref only, and refuse a name two branches
+  answer to. `init-v11` scaffolds `trusted-branches` with the integration
+  branch, and quotes the branch name wherever a workflow names it (a plain
+  YAML scalar such as `1.10` or `True` is not that branch).
 - **Behavior changes** in head mode for adopters who move to `verify-v1.8`.
   A workflow on `pull_request` and on `push` to the default branch needs no
   change. Pull requests into another branch need that branch in
@@ -55,7 +59,9 @@ dates on `origin`.
   recovery no longer picks a merge parent by position (it could hand back
   another pull request's transcript): it follows a parent only when exactly one
   is an attestation commit, and `escrow-recover` now prints the attestation and
-  reviewed commit the transcript belongs to.
+  reviewed commit the transcript belongs to. `--audit` follows the same rule
+  (it took the second parent before) and its report says that the other
+  parent is not covered.
 - **Added** an opt-in private Git transcript escrow pilot (`escrow.py` and
   `ESCROW.md`): `attest.py commit --escrow-config FILE` encrypts the attested
   transcript snapshot locally with `age` for native X25519 recipients and
