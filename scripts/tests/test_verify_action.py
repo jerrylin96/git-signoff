@@ -316,6 +316,33 @@ def test_a_branch_name_is_trusted_only_in_a_checkout_of_this_repository(tmp_path
     assert base == BEFORE
 
 
+@pytest.mark.parametrize(
+    "configure, is_this_repository",
+    [
+        # url.<base>.insteadOf rewrites the configured text before git uses it
+        (["remote.origin.url", f"https://github.com/{REPO}",
+          "url.https://github.com/someone-else/.insteadOf", "https://github.com/org/"], False),
+        (["remote.origin.url", "upstream:project", "url.https://github.com/org/.insteadOf", "upstream:"], True),
+        # of several url values git fetches from the first
+        (["remote.origin.url", "https://github.com/someone-else/project", "remote.origin.url", f"https://github.com/{REPO}"], False),
+        (["remote.origin.url", f"https://github.com/{REPO}", "remote.origin.url", "https://github.com/someone-else/project"], True),
+    ],
+)
+def test_the_origin_that_counts_is_the_one_git_fetches_from(tmp_path, configure, is_this_repository):
+    """The configured url is text. What decides whose branches refs/remotes/origin
+    holds is where git fetched them from."""
+    cwd = tmp_path / "checkout"
+    subprocess.run(["git", "init", "-q", str(cwd)], check=True)
+    for key, value in zip(configure[::2], configure[1::2], strict=True):
+        git(cwd, "config", "--add", key, value)
+    base, log = resolve_base(tmp_path, cwd=cwd, **PULL_REQUEST, GITHUB_BASE_REF="main")
+    if is_this_repository:
+        assert base == "refs/remotes/origin/main"
+    else:
+        assert base == ""
+        assert f"trusted base: none (origin is not {REPO}, so its branches are not this repository's)" in log
+
+
 def test_base_step_logs_what_it_chose_and_why(tmp_path):
     _, log = resolve_base(tmp_path, GITHUB_REF_NAME="feature")
     assert "trusted base: refs/remotes/origin/main (the default branch; feature is not a trusted branch)" in log

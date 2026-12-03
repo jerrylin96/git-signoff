@@ -145,7 +145,7 @@ def test_scaffold_workflow_file(temp_git_repo):
     workflow = temp_git_repo / ".github" / "workflows" / "git-signoff.yml"
     assert workflow.is_file()
     content = workflow.read_text(encoding="utf-8")
-    assert "branches: [ master ]" in content
+    assert 'branches: [ "master" ]' in content
     assert "fetch-depth: 0" in content
     assert "jerrylin96/git-signoff/verify@verify-v1.8" in content
     # GitHub's restricted default token (the default for repositories created
@@ -159,7 +159,7 @@ def test_scaffold_notes_workflow_file(temp_git_repo):
     init.scaffold_notes_workflow(temp_git_repo, default_branch="dev")
     workflow = temp_git_repo / ".github" / "workflows" / "git-signoff-notes.yml"
     content = workflow.read_text(encoding="utf-8")
-    assert "branches: [ dev ]" in content and "branch: dev" in content
+    assert 'branches: [ "dev" ]' in content and 'branch: "dev"' in content
     assert "jerrylin96/git-signoff/recover@verify-v1.8" in content
     assert "contents: write" in content and "pull-requests: read" in content
 
@@ -363,24 +363,40 @@ def test_only_scaffold_paths_staged_rejects_unrelated_path(temp_git_repo):
         init.ensure_only_scaffold_paths_staged(temp_git_repo, [temp_git_repo / "README.md"])
 
 
-def test_scaffold_workflow_names_a_trusted_branch_only_when_it_is_not_the_default(temp_git_repo):
+def test_scaffold_workflow_names_the_integration_branch_as_trusted(temp_git_repo):
     """The verify action trusts the default branch's history on its own. An
     integration branch that is not the default has to be named, or pushes to
-    it and pull requests into it are judged against the default branch."""
+    it and pull requests into it are judged against the default branch. init
+    cannot always tell which branch the hosted repository calls its default (a
+    working copy without origin/HEAD leaves it guessing), so the scaffold names
+    the integration branch every time; naming the default branch changes nothing."""
     workflow = temp_git_repo / ".github" / "workflows" / "git-signoff.yml"
-    init.scaffold_workflow(temp_git_repo, default_branch="main", repository_default="main")
-    assert "trusted-branches" not in workflow.read_text(encoding="utf-8")
-    init.scaffold_workflow(temp_git_repo, default_branch="main")
-    assert "trusted-branches" not in workflow.read_text(encoding="utf-8")
+    for branch in ("main", "develop"):
+        init.scaffold_workflow(temp_git_repo, default_branch=branch)
+        content = workflow.read_text(encoding="utf-8")
+        assert f'branches: [ "{branch}" ]' in content
+        assert content.endswith(
+            "      - uses: jerrylin96/git-signoff/verify@verify-v1.8\n"
+            "        with:\n"
+            f'          trusted-branches: "{branch}"   # pull requests merge into {branch}\n'
+        )
 
-    init.scaffold_workflow(temp_git_repo, default_branch="develop", repository_default="main")
-    content = workflow.read_text(encoding="utf-8")
-    assert "branches: [ develop ]" in content
-    assert content.endswith(
-        "      - uses: jerrylin96/git-signoff/verify@verify-v1.8\n"
-        "        with:\n"
-        "          trusted-branches: develop   # pull requests merge into develop\n"
-    )
+
+@pytest.mark.parametrize("branch", ["1.10", "2.0", "2024.10", "007", "0x1F", "True", "null", "release/1.10"])
+def test_scaffolded_workflows_quote_the_branch_name(temp_git_repo, branch):
+    """A plain YAML scalar is typed by its looks: 1.10 is the number 1.1, True
+    a boolean, null nothing. A release branch can be called any of these, and
+    unquoted the workflow would name a different branch or none."""
+    init.scaffold_workflow(temp_git_repo, default_branch=branch)
+    init.scaffold_notes_workflow(temp_git_repo, default_branch=branch)
+    gate = (temp_git_repo / ".github" / "workflows" / "git-signoff.yml").read_text(encoding="utf-8")
+    notes = (temp_git_repo / ".github" / "workflows" / "git-signoff-notes.yml").read_text(encoding="utf-8")
+    assert f'    branches: [ "{branch}" ]\n' in gate
+    assert f'          trusted-branches: "{branch}"   # pull requests merge into {branch}\n' in gate
+    assert f'    branches: [ "{branch}" ]\n' in notes
+    assert f'          branch: "{branch}"\n' in notes
+    for text in (gate, notes):
+        assert f"[ {branch} ]" not in text and f": {branch} " not in text and f": {branch}\n" not in text
 
 
 def test_selective_staging(temp_git_repo):
@@ -604,8 +620,10 @@ def test_end_to_end_init(temp_git_repo):
     # The integration branch is chosen once and committed with the scaffold
     config = json.loads((temp_git_repo / ".git-signoff" / "config.json").read_text())
     assert config == {"integration_branch": "main"}
-    # ...and the default branch needs no naming in the verify step
-    assert "trusted-branches" not in (temp_git_repo / ".github" / "workflows" / "git-signoff.yml").read_text()
+    # ...and named to the verify step as the branch whose history is the trusted base
+    assert '          trusted-branches: "main"   # pull requests merge into main\n' in (
+        temp_git_repo / ".github" / "workflows" / "git-signoff.yml"
+    ).read_text()
     committed = subprocess.check_output(["git", "show", "HEAD:.git-signoff/config.json"], cwd=temp_git_repo, text=True)
     assert json.loads(committed) == config
 
@@ -627,9 +645,9 @@ def test_explicit_integration_branch_drives_workflow_config_ruleset_and_base(tem
     assert result.pr_url == "https://github.com/example-org/test-project/compare/dev...git-signoff/init?expand=1"
     assert json.loads((temp_git_repo / ".git-signoff" / "config.json").read_text()) == {"integration_branch": "dev"}
     workflow = (temp_git_repo / ".github" / "workflows" / "git-signoff.yml").read_text()
-    assert "branches: [ dev ]" in workflow
-    # dev is not the default branch, so the verify step is told its history is the trusted base
-    assert "          trusted-branches: dev   # pull requests merge into dev\n" in workflow
+    assert 'branches: [ "dev" ]' in workflow
+    # dev is not the default branch, so the verify step has to be told its history is the trusted base
+    assert '          trusted-branches: "dev"   # pull requests merge into dev\n' in workflow
     ruleset = json.loads((temp_git_repo / ".git-signoff" / "ruleset.json").read_text())
     assert ruleset["conditions"]["ref_name"]["include"] == ["refs/heads/dev"]
     # based on dev: dev is the parent of the scaffold commit
@@ -2324,7 +2342,7 @@ def test_unborn_repo_on_non_candidate_branch_bootstraps_that_branch(tmp_path):
     assert len(branch_commits) == 2
     assert not subprocess.run(["git", "rev-parse", "-q", "--verify", "main"], cwd=repo_dir, capture_output=True).returncode == 0
     workflow = (repo_dir / ".github" / "workflows" / "git-signoff.yml").read_text(encoding="utf-8")
-    assert "branches: [ feature-x ]" in workflow
+    assert 'branches: [ "feature-x" ]' in workflow
 
 
 def test_unborn_repo_on_non_candidate_branch_rolls_back_to_unborn(tmp_path, monkeypatch):

@@ -125,9 +125,11 @@ runs:
         # refs/remotes/origin, which is this repository's branch only while
         # origin is this repository. A workflow that checks out a pull
         # request's fork makes it the fork's branch, which the author controls.
+        # The url asked for is the one git fetches from: after insteadOf
+        # rewriting, and the first of several.
         branch_tip() {
           local url repository
-          url=$(git config --get remote.origin.url 2>/dev/null || true)
+          url=$(git remote get-url origin 2>/dev/null || true)
           url=$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')
           url=${url%/}
           url=${url%.git}
