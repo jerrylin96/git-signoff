@@ -2113,6 +2113,51 @@ def test_validate_single_rejects_repeated_single_valued_trailers():
     assert any("duplicate Signoff-Reviewed-Tree-SHA" in p for p in problems)
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("Signoff-Spec-Version", "1.0"),
+        ("Signoff-Status", "VERIFIED_BY_HUMAN"),
+        ("Signoff-Timestamp", "2026-09-01T00:00:00Z"),
+        ("Signoff-Base-SHA", "4" * 40),
+        ("Signoff-Reviewed-Commit-SHA", "1" * 40),
+        ("Signoff-Reviewed-Tree-SHA", "2" * 40),
+        ("Signoff-Harness-ID", "claude-code"),
+        ("Signoff-Conversation-ID", "0f6f5e3a-7c1d-4b62-9d3e-2a1b4c5d6e7f"),
+        ("Signoff-Transcript-Digest", "sha256:" + "0123456789abcdef" * 4),
+        ("Signoff-Transcript-Bytes", "1024"),
+        ("Signoff-Transcript-Escrow", "refs/heads/gsa-escrow/" + "a" * 32),
+        ("Signoff-Verified-By", "tester@example.com"),
+        ("Signoff-Agent", "claude"),
+    ],
+)
+def test_every_single_valued_trailer_is_rejected_when_it_appears_twice(key, value):
+    """The keys are written out here, not read from the verifier, so that taking
+    one off the verifier's list fails a test. A released pin is never moved."""
+    once = attestation_message("1" * 40, "2" * 40)
+    if key not in verify_signoff.parse_trailers(once):
+        once += f"{key}: {value}\n"
+    assert verify_signoff.validate_single(verify_signoff.parse_trailers(once)) == []
+    twice = verify_signoff.parse_trailers(once + f"{key}: {value}\n")
+    assert any(f"duplicate {key}" in problem for problem in verify_signoff.validate_single(twice))
+
+
+def test_head_mode_rejects_an_attestation_that_names_two_escrow_archives(repo):
+    """One attestation, one archive (verify-v1.8). A second locator would let the
+    record point a reader at an archive that is not the reviewed conversation's."""
+    reviewed = git(repo, "rev-parse", "HEAD").stdout.strip()
+    tree = git(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+    locator = "Signoff-Transcript-Escrow: refs/heads/gsa-escrow/"
+    one = attestation_message(reviewed, tree) + locator + "a" * 32 + "\n"
+    git(repo, "commit", "--allow-empty", "-m", one)
+    ok, lines = verify_signoff.check_head(str(repo), "HEAD")
+    assert ok, "\n".join(lines)
+    git(repo, "reset", "-q", "--hard", reviewed)
+    git(repo, "commit", "--allow-empty", "-m", one + locator + "b" * 32 + "\n")
+    ok, lines = verify_signoff.check_head(str(repo), "HEAD")
+    assert not ok and "duplicate Signoff-Transcript-Escrow" in "\n".join(lines)
+
+
 def test_head_mode_rejects_tree_sha_injected_via_tradeoff_text(repo):
     """A tradeoff containing a newline + a second Reviewed-Tree-SHA line must not
     let a later unreviewed commit with that tree pass the PR gate via history."""

@@ -128,7 +128,9 @@ def test_offline_retry_uses_exact_prefix_and_never_overwrites(scratch_repo, arch
     recovery(scratch_repo, "HEAD", settings, keys["team"])
 
 
-@pytest.mark.parametrize("damage", ["manifest", "ciphertext", "different plaintext", "extra bytes"])
+@pytest.mark.parametrize(
+    "damage", ["manifest", "manifest of another attestation", "ciphertext", "different plaintext", "extra bytes"]
+)
 def test_refuses_damaged_archive(scratch_repo, archive, tmp_path, monkeypatch, damage):
     settings, remote, keys = archive
     _, snapshot = prepare(scratch_repo, tmp_path, monkeypatch)
@@ -139,6 +141,11 @@ def test_refuses_damaged_archive(scratch_repo, archive, tmp_path, monkeypatch, d
     git(tmp_path, "clone", "-b", ref.removeprefix("refs/heads/"), str(remote), str(editor))
     if damage == "manifest":
         (editor / "manifest.json").write_text("{}")
+    elif damage == "manifest of another attestation":
+        # Everything else still matches, so only the attestation id tells the two apart.
+        manifest = json.loads((editor / "manifest.json").read_text())
+        assert manifest["attestation_sha"] == result["attestation_sha"]
+        (editor / "manifest.json").write_text(json.dumps(manifest | {"attestation_sha": "0" * 40}))
     elif damage == "ciphertext":
         cipher = editor / "transcript.age"
         cipher.write_bytes(cipher.read_bytes()[:-1])
@@ -366,6 +373,70 @@ def test_resolve_clean_merge_and_direct_note(scratch_repo, tmp_path, monkeypatch
     assert resolve(repo, verify_signoff, "HEAD^", writing=False).digest == merged["transcript_digest"]
 
 
+def test_escrow_note_copied_onto_another_commit_is_not_followed(scratch_repo, tmp_path, monkeypatch):
+    """A note is only words attached to an object. Its locator counts for a commit
+    when the note says that commit, or its tree, is what was reviewed."""
+    escrow = attest.load_sibling("escrow.py")
+    prepare(scratch_repo, tmp_path, monkeypatch)
+    commit(scratch_repo, "--no-push", "--escrow-config", _uncontacted_settings(tmp_path))
+    repo = attest.GitRepo(str(scratch_repo))
+    reviewed_note = git(scratch_repo, "notes", "--ref=signoff", "show", "HEAD^").stdout
+    assert "Signoff-Transcript-Escrow: refs/heads/gsa-escrow/" in reviewed_note
+    assert escrow.resolve_snapshot(repo, verify_signoff, "HEAD^", writing=False).ref.startswith(escrow.REF_PREFIX)
+    git(scratch_repo, "notes", "--ref=signoff", "add", "-m", reviewed_note, "main")
+    with pytest.raises(escrow.EscrowError, match="expected one intact escrow note"):
+        escrow.resolve_snapshot(repo, verify_signoff, "main", writing=False)
+
+
+@pytest.mark.parametrize(
+    "locator",
+    [
+        "refs/heads/main",
+        "refs/heads/gsa-escrow/" + "A" * 32,
+        "refs/heads/gsa-escrow/" + "a" * 31,
+        "refs/heads/gsa-escrow/" + "a" * 32 + "/../../main",
+        "refs/notes/signoff",
+        "s3://lab-escrow/signoff/transcript.age",
+    ],
+)
+def test_locator_that_is_not_an_escrow_branch_is_refused(scratch_repo, tmp_path, monkeypatch, locator):
+    """The locator comes from the code repository and names what to fetch from the
+    private archive. Only a branch this tool could have written is fetched."""
+    escrow = attest.load_sibling("escrow.py")
+    prepare(scratch_repo, tmp_path, monkeypatch)
+    written = commit(scratch_repo, "--no-push", "--escrow-config", _uncontacted_settings(tmp_path))
+    repo = attest.GitRepo(str(scratch_repo))
+    assert escrow.resolve_snapshot(repo, verify_signoff, "HEAD", writing=False).ref in written["message"]
+    lines = written["message"].splitlines()
+    (index,) = [i for i, line in enumerate(lines) if line.startswith("Signoff-Transcript-Escrow: ")]
+    lines[index] = "Signoff-Transcript-Escrow: " + locator
+    git(scratch_repo, "reset", "-q", "--hard", "HEAD^")
+    git(scratch_repo, "commit", "-q", "--allow-empty", "-m", "\n".join(lines) + "\n")
+    for writing in (False, True):
+        with pytest.raises(escrow.EscrowError, match="unsupported escrow locator"):
+            escrow.resolve_snapshot(repo, verify_signoff, "HEAD", writing=writing)
+
+
+def test_archive_git_does_not_follow_the_callers_git_environment(scratch_repo, tmp_path, monkeypatch):
+    """Git exports GIT_DIR and friends to hooks and aliases. Run from one, the
+    archive's scratch repository would otherwise be the code repository: `init
+    --bare` would reconfigure it and the ciphertext would be written into it."""
+    escrow = attest.load_sibling("escrow.py")
+    code_git = scratch_repo / ".git"
+    count = len(list((code_git / "objects").rglob("*")))
+    monkeypatch.setenv("GIT_DIR", str(code_git))
+    monkeypatch.setenv("GIT_WORK_TREE", str(scratch_repo))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(code_git / "index"))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(code_git / "objects"))
+    scratch = tmp_path / "archive scratch"
+    scratch.mkdir()
+    escrow._archive_git(str(scratch), "init", "--bare", "--template=", "-q")
+    blob = escrow._archive_git(str(scratch), "hash-object", "-w", "--stdin", data=b"ciphertext").decode().strip()
+    assert (scratch / "objects" / blob[:2] / blob[2:]).is_file()
+    assert len(list((code_git / "objects").rglob("*"))) == count
+    assert git(scratch_repo, "config", "--get", "core.bare").stdout.strip() == "false"
+
+
 def _attest_branch(repo, tmp_path, monkeypatch):
     prepare(repo, tmp_path, monkeypatch)
     return commit(repo, "--no-push", "--escrow-config", _uncontacted_settings(tmp_path))
@@ -505,6 +576,8 @@ def test_global_push_gpgsign_preserved_when_supported_and_clear_when_not(scratch
     assert if_asked["escrow_stored"], if_asked["warnings"]
 
     # 2. Explicit push.gpgSign=true against an archive without signed-push support reports clearly.
+    if not shutil.which("ssh-keygen"):
+        pytest.skip("the signed-push cases need ssh-keygen to make a signing key (the if-asked case above ran)")
     ssh_key = tmp_path / "id_ed25519"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(ssh_key)], check=True)
     gitconfig.write_text(
