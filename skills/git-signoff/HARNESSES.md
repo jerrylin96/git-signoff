@@ -136,6 +136,24 @@ dogfoods via symlinks at both `.claude/skills/git-signoff` and
 `.agents/skills/git-signoff` to its own `skills/git-signoff/`; that symlink pattern is
 for this repo only.
 
+**Migration note (2026-12, `init-v11`):** re-running the initializer rewrites
+`.github/workflows/git-signoff.yml` under the name `signed off by humans`
+(what the badge shows; the alt text of a badge the initializer wrote is
+renamed with it), pins `verify@verify-v1.8` and `recover@verify-v1.8`, and
+gives the verify step two inputs: `trusted-branches`, naming the integration
+branch, and `interview`. `.git-signoff/config.json` gains the same
+`"interview"` setting. Over an install from before this version the setting
+is `required` unless you choose `optional` (at the prompt, or with
+`--interview optional`), so the check keeps rejecting a recorded skip of the
+interview until you say otherwise. `verify-v1.8` closes a pull-request gate
+bypass in the merge-commit rule of `verify-v1.2` through `verify-v1.7`: no
+merge parent is trusted for its position any more, and each has to be
+attested as a commit or be part of the trusted base the action reads from
+the event. A workflow on `pull_request` and on `push` to the integration
+branch needs no other change; pull requests into another branch need that
+branch in `trusted-branches`. Existing attestations verify as before, and
+the required check keeps its name (`verify-signoff`).
+
 **Migration note (2026-09, `init-v9`):** re-running the initializer rewrites
 `.github/workflows/git-signoff.yml` with a `permissions:` block (`contents:
 read`, `pull-requests: read`) and pins `verify@verify-v1.6` and

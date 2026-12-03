@@ -89,7 +89,9 @@ agent reads the diff, interviews the author, and `attest.py` writes the
 record. Run it from the branch, after the diff is final; pushing anything
 after the attestation turns the check red again (re-run `/git-signoff`).
 The interview intensity is adaptive; a change to `attest.py` or the verifier
-is Tier 2 (`skeptical`).
+is Tier 2 (`skeptical`). The check here requires the interview: its workflow
+does not pass `interview: optional`, so a recorded skip
+(`/git-signoff --skip-interview`) does not satisfy it.
 
 Cloud sessions cannot push `refs/notes/signoff` (the proxy returns 403);
 `attest.py` reports that and exits 0, and the `notes-recovery` workflow

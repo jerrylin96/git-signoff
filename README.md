@@ -416,8 +416,8 @@ a release cannot know its own version DOI, since Zenodo mints that only after
 the release is published. Version DOIs are listed on the Zenodo record
 (v0.5.0 is `10.5281/zenodo.22683017`) for citing one exact snapshot. `CITATION.cff` in the repository root carries the citation
 metadata (GitHub's "Cite this repository" button reads it), and
-[`docs/reference.md`](docs/reference.md) documents the protocol version each
-release implements.
+[`CHANGELOG.md`](CHANGELOG.md) names, for each release, the verifier and
+initializer pins and the specification version it ships.
 
 ```text
 Lin, J. (2026). git-signoff: Git Signoff Attestation (GSA) (v0.5.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.22683016
