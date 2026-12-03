@@ -396,61 +396,6 @@ def test_base_step_reads_the_event_through_these_expressions():
     }
 
 
-def _checkout_with_an_updated_branch(tmp_path, attested):
-    """A runner's checkout (a clone of origin) of a repository where `feature`
-    took GitHub's "Update branch" merge. Returns (checkout, feature tip, head)."""
-    builder = init_repo(tmp_path / "builder")
-    commit_file(builder, "a.txt", "hello", "initial commit")
-    origin = tmp_path / "remotes" / f"{REPO}.git"
-    origin.parent.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
-    git(builder, "remote", "add", "origin", str(origin))
-    git(builder, "checkout", "-q", "-b", "feature")
-    tip = commit_file(builder, "feature.txt", "work", "work on feature")
-    if attested:
-        tree = git(builder, "rev-parse", "HEAD^{tree}").stdout.strip()
-        message = (
-            f"[SIGNOFF {tip[:7]}]: human comprehension and risk attestation\n\n"
-            "Signoff-Spec-Version: 1.0\nSignoff-Status: VERIFIED_BY_HUMAN\n"
-            f"Signoff-Reviewed-Commit-SHA: {tip}\nSignoff-Reviewed-Tree-SHA: {tree}\n"
-            "Signoff-Transcript-Digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
-            "Signoff-Verified-By: tester@example.com\n"
-        )
-        git(builder, "commit", "-q", "--allow-empty", "-m", message)
-        tip = git(builder, "rev-parse", "HEAD").stdout.strip()
-    git(builder, "checkout", "-q", "main")
-    commit_file(builder, "main.txt", "moved", "main advances")
-    git(builder, "checkout", "-q", "feature")
-    git(builder, "merge", "-q", "--no-ff", "-m", "Merge branch 'main' into feature", "main")
-    head = git(builder, "rev-parse", "HEAD").stdout.strip()
-    git(builder, "push", "-q", "origin", "main", "feature")
-    work = tmp_path / "work"
-    subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True)
-    return work, tip, head
-
-
-def test_pull_request_base_fails_an_unreviewed_branch_updated_from_main(tmp_path, capsys):
-    """The step and the verifier together, on the checkout a runner has. The
-    pull request's head is the "Update branch" merge on a branch nobody
-    attested: the shape every pin from verify-v1.2 to verify-v1.7 passed."""
-    work, unreviewed, head = _checkout_with_an_updated_branch(tmp_path, attested=False)
-    base, _ = resolve_base(tmp_path, cwd=work, **PULL_REQUEST, GITHUB_BASE_REF="main")
-    assert base == "refs/remotes/origin/main"
-    assert verify_signoff.main(["--repo", str(work), "--target", head, "--base", base]) == 1
-    out = capsys.readouterr().out
-    assert f"parent {unreviewed[:7]} is neither attested nor part of base refs/remotes/origin/main" in out
-
-
-def test_pull_request_base_passes_an_attested_branch_updated_from_main(tmp_path, capsys):
-    """Signing off and then updating the branch needs no second interview."""
-    work, attestation, head = _checkout_with_an_updated_branch(tmp_path, attested=True)
-    base, _ = resolve_base(tmp_path, cwd=work, **PULL_REQUEST, GITHUB_BASE_REF="main")
-    assert verify_signoff.main(["--repo", str(work), "--target", head, "--base", base]) == 0
-    out = capsys.readouterr().out
-    assert f"is a clean merge of {attestation[:7]} (attested) and" in out
-    assert "(in base refs/remotes/origin/main)" in out
-
-
 def _signoff(repo, reviewed):
     tree = git(repo, "rev-parse", f"{reviewed}^{{tree}}").stdout.strip()
     return (
@@ -483,6 +428,49 @@ def _pull_request_head(builder, name, attested):
         tip = git(builder, "rev-parse", "HEAD").stdout.strip()
     git(builder, "checkout", "-q", "main")
     return tip
+
+
+def _checkout_with_an_updated_branch(tmp_path, attested):
+    """A runner's checkout (a clone of origin) of a repository where another
+    pull request, attested, merged into main and `feature` then took GitHub's
+    "Update branch" merge. Returns (checkout, feature tip, head)."""
+    origin, builder = _origin_and_builder(tmp_path)
+    tip = _pull_request_head(builder, "feature", attested)
+    _pull_request_head(builder, "other", attested=True)
+    git(builder, "merge", "-q", "--no-ff", "-m", "Merge pull request #1", "other")
+    main_tip = git(builder, "rev-parse", "HEAD").stdout.strip()
+    git(builder, "checkout", "-q", "feature")
+    git(builder, "merge", "-q", "--no-ff", "-m", "Merge branch 'main' into feature", "main")
+    head = git(builder, "rev-parse", "HEAD").stdout.strip()
+    assert git(builder, "log", "-1", "--format=%P").stdout.split() == [tip, main_tip]
+    git(builder, "push", "-q", "origin", "main", "feature")
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True)
+    return work, tip, head
+
+
+def test_pull_request_base_fails_an_unreviewed_branch_updated_from_main(tmp_path, capsys):
+    """The step and the verifier together, on the checkout a runner has. The
+    pull request's head is the "Update branch" merge on a branch nobody
+    attested, and main's tip, its second parent, is the merge of an attested
+    pull request: the shape every pin from verify-v1.2 to verify-v1.7 passed,
+    because they judged the second parent alone."""
+    work, unreviewed, head = _checkout_with_an_updated_branch(tmp_path, attested=False)
+    base, _ = resolve_base(tmp_path, cwd=work, **PULL_REQUEST, GITHUB_BASE_REF="main")
+    assert base == "refs/remotes/origin/main"
+    assert verify_signoff.main(["--repo", str(work), "--target", head, "--base", base]) == 1
+    out = capsys.readouterr().out
+    assert f"parent {unreviewed[:7]} is neither attested nor part of base refs/remotes/origin/main" in out
+
+
+def test_pull_request_base_passes_an_attested_branch_updated_from_main(tmp_path, capsys):
+    """Signing off and then updating the branch needs no second interview."""
+    work, attestation, head = _checkout_with_an_updated_branch(tmp_path, attested=True)
+    base, _ = resolve_base(tmp_path, cwd=work, **PULL_REQUEST, GITHUB_BASE_REF="main")
+    assert verify_signoff.main(["--repo", str(work), "--target", head, "--base", base]) == 0
+    out = capsys.readouterr().out
+    assert f"is a clean merge of {attestation[:7]} (attested) and" in out
+    assert "(in base refs/remotes/origin/main)" in out
 
 
 def test_pull_request_base_is_the_target_as_github_merged_it(tmp_path, capsys):

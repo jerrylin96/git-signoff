@@ -841,6 +841,10 @@ def test_head_mode_reads_a_base_in_the_usual_spellings(repo, spelling):
     git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
     git(repo, "tag", "-a", "-m", "an annotated tag", "before-the-merge", before)
     merged = _merge(repo, "main", "feature")
+    # Refs that share a name with HEAD or with a commit id change nothing: git
+    # reads HEAD and a full id before any ref, and so does the base.
+    for shadow in ("refs/tags/HEAD", "refs/heads/HEAD", f"refs/tags/{before}", f"refs/heads/{before}", f"refs/heads/{merged}"):
+        git(repo, "update-ref", shadow, _sha(repo, "feature"))
     base = spelling.format(before=before, merged=merged)
     ok, lines = verify_signoff.check_head(str(repo), merged, base=base)
     assert ok, lines
@@ -981,7 +985,10 @@ def _reviewed_tree_on(repo, reviewed, parent):
     return git(repo, "commit-tree", "-p", parent, "-m", "an old reviewed tree, put here by hand", f"{reviewed}^{{tree}}").stdout.strip()
 
 
-@pytest.mark.parametrize("evidence", ["an attestation commit in its history", "a note on the reviewed tree"])
+@pytest.mark.parametrize(
+    "evidence",
+    ["an attestation commit in its history", "a note on the reviewed tree", "a merged note on the reviewed tree"],
+)
 def test_head_mode_a_reviewed_tree_does_not_carry_a_merge_parent(repo, evidence):
     """A reviewed tree says which state was reviewed, not how a commit holding
     it merges: the merge base comes from the commit's history, and a commit
@@ -992,10 +999,19 @@ def test_head_mode_a_reviewed_tree_does_not_carry_a_merge_parent(repo, evidence)
     if evidence == "an attestation commit in its history":
         _branch_with_work(repo, "feature", attested=True)
         reviewed = _sha(repo, "feature~1")
-    else:
+    elif evidence == "a note on the reviewed tree":
         reviewed = _branch_with_work(repo, "feature", attested=False)
         tree = _sha(repo, f"{reviewed}^{{tree}}")
         git(repo, "notes", "--ref=refs/notes/signoff", "add", "-m", attestation_message(reviewed, tree), tree)
+    else:
+        # Two sign-offs of the same tree (the second after an empty commit), whose
+        # notes git merged into one sorted blob. It names both reviewed commits
+        # and anchors the tree it hangs on; it does not name the stand-in.
+        reviewed = _branch_with_work(repo, "feature", attested=False)
+        tree = _sha(repo, f"{reviewed}^{{tree}}")
+        git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
+        again = _sha(repo)
+        _merge_tree_notes_cat_sort_uniq(repo, tree, attestation_message(reviewed, tree), attestation_message(again, tree))
     _merge(repo, "main", "feature", "Merge pull request #1")
     the_fix = commit_file(repo, "a.txt", "hello, with the fix", "fix a.txt")
     commit_file(repo, "later.txt", "later work", "main moves on")
@@ -1511,6 +1527,25 @@ def test_check_audit_does_not_pick_a_merge_parent_by_position(repo, tmp_path, mo
         f"  {sneaked[:7]} is a merge commit without an attestation of its own, and not exactly one of its parents "
         "is an attestation commit; name the attestation commit to audit",
     ]
+
+
+def test_check_audit_does_not_follow_a_parent_through_a_merge_that_is_not_clean(repo, tmp_path, monkeypatch):
+    """A merge that carries a change of its own is not what either parent's
+    attestation covers."""
+    transcript = tmp_path / "feature.jsonl"
+    transcript.write_bytes(b"the interview\n")
+    _attested_with_transcript(repo, "feature", transcript.read_bytes())
+    git(repo, "checkout", "-q", "main")
+    commit_file(repo, "main-moved.txt", "main moved on", "main advances")
+    git(repo, "merge", "-q", "--no-ff", "--no-commit", "feature")
+    (repo / "smuggled.txt").write_text("not in either parent")
+    git(repo, "add", "smuggled.txt")
+    git(repo, "commit", "-q", "-m", "Merge pull request #1, with a change of its own")
+    dirty = _sha(repo)
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(transcript))
+    ok, lines = verify_signoff.check_audit(str(repo), dirty)
+    assert not ok
+    assert lines[0] == f"FAIL: No signoff attestation found for {dirty}"
 
 
 def test_check_audit_does_not_choose_between_two_attested_parents(repo, tmp_path, monkeypatch):
