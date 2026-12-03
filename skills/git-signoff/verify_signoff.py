@@ -18,9 +18,11 @@ Two modes:
            A 2-parent merge commit (a GitHub pull-request merge, "Update
            branch", git merge) passes when HEAD^{tree} is exactly
            git merge-tree's clean merge of HEAD^1 and HEAD^2 and each parent
-           is accounted for: attested in its own right, already part of
-           --base (below), or, for HEAD^1, an ancestor of HEAD^2 (the merge
-           is then HEAD^2's tree and adds nothing to it).
+           is accounted for: already part of --base (below), attested as a
+           commit, or, for HEAD^1, an ancestor of HEAD^2 (the merge is then
+           HEAD^2's tree and adds nothing to it). The reviewed tree alone
+           covers the target itself (a squash merge), never a merge parent,
+           whose history decides what the merge produces (see _check_head).
   history  Verify that a ref's history carries valid attestations — the
            repo-badge check. Passes when at least --require valid
            attestations (default 1) are found.
@@ -523,9 +525,9 @@ def check_head(repo, target, scan_refs=(), base=None):
     An attestation commit attests its parent; any commit may be covered by a
     note or by a sound attestation commit in its history. A 2-parent merge is
     covered when its tree is the clean merge of its parents and every parent is
-    accounted for: attested in its own right, already part of `base`, or (the
-    first parent) an ancestor of the second, to which the merge then adds
-    nothing. No parent is trusted for its position.
+    accounted for: attested as a commit (see _check_head), already part of
+    `base`, or (the first parent) an ancestor of the second, to which the
+    merge then adds nothing. No parent is trusted for its position.
 
     `scan_refs`: additional refs whose sound attestation commits may anchor the
     target by tree (verify-v1.5; see the module docstring for what that means).
@@ -1141,8 +1143,8 @@ def main(argv=None):
         default=None,
         metavar="REV",
         help="head mode: history that needs no attestation of its own, such as the pull request's target branch or "
-        "the branch tip before a push. A merge commit passes when each parent is attested, already part of it, or "
-        "(the first parent) an ancestor of the second",
+        "the branch tip before a push. A merge commit passes when each parent is attested as a commit, already part "
+        "of it, or (the first parent) an ancestor of the second",
     )
     p.add_argument("--version", action="version", version=f"verify_signoff.py {VERIFIER_PIN}")
     p.add_argument(

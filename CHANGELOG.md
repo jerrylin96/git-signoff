@@ -13,17 +13,43 @@ dates on `origin`.
   parent was attested; its first parent was trusted by position. Merging the
   protected branch into a branch nobody reviewed (`git merge main`, or GitHub's
   *Update branch*, which the shipped ruleset's up-to-date requirement makes
-  routine) records the unreviewed tip first, so the branch passed. Every parent
-  of a clean merge must now be attested or already part of a trusted base that
-  the caller names: `verify_signoff.py --base REV`, or the action's new `base`
-  input, whose default `auto` reads it from the event (the pull request's
-  target branch; the merge group's base; the branch tip before a push to the
-  default or a protected branch, and the default branch for any other push).
-  **Behavior change:** without a base both parents must be attested, so a
-  direct `verify_signoff.py` run on a merge commit, and head mode on events
-  that carry no base (`workflow_dispatch`, `schedule`), fail until `--base` /
-  `base` is given. Pins `verify-v1.2` through `verify-v1.7` keep the old rule;
-  move to `verify-v1.8`.
+  routine) records the unreviewed tip first, so the branch passed. No parent
+  is trusted for its position now. Every parent of a clean merge must be
+  already part of a trusted base that the caller names (`verify_signoff.py
+  --base REV`, or the action's new `base` input), an ancestor of the other
+  parent (first parent only), attested as a commit, or itself such a merge.
+  Evidence that only matches a parent's *tree* does not count for a merge
+  parent: a merge depends on its parents' histories, and a commit built by
+  hand around a reviewed tree has whatever history its author gave it. The
+  exception is a parent that follows its attestation commit in a straight
+  line with the reviewed tree. An attestation commit with more than one
+  parent is rejected. Pins `verify-v1.2` through `verify-v1.7` keep the old
+  rule; move to `verify-v1.8`.
+- **Added** the action inputs `base` and `trusted-branches`. `base: auto`
+  (default) reads the trusted base from the event: the target branch as
+  GitHub merged the pull request (`pull_request`), the branch a merge group
+  is queued for (`merge_group`; the group's own parent commit would vouch for
+  an unattested pull request ahead of it), the branch tip before the push
+  (`push`). Only the default branch and the branches listed in
+  `trusted-branches` are used that way, whatever protection GitHub reports
+  for a branch; a pull request into, or a push or manual run on, any other
+  ref is judged against the default branch. The step logs its choice and
+  warns about a shallow checkout. `init-v11` scaffolds `trusted-branches`
+  when the integration branch is not the repository's default branch.
+- **Behavior changes** in head mode for adopters who move to `verify-v1.8`.
+  A workflow on `pull_request` and on `push` to the default branch needs no
+  change. Pull requests into another branch need that branch in
+  `trusted-branches`. A merge commit verified where no event says what its
+  branch held before (a tag or a manual run on a commit already on the
+  default branch, `schedule`, a direct `verify_signoff.py` run, a force-push
+  whose old tip is gone) passes only when both of its parents are attested
+  or it merged an up-to-date branch, until `base` / `--base` is given. A
+  branch covered only by its reviewed tree (squashed or rebased after its
+  interview) still passes as it stands, but not as the parent of a merge
+  into a base that has advanced: run `/git-signoff` on the updated branch.
+- **Changed** the head-mode report for nested merges: a commit reached along
+  several paths is written out once, and merges nested more than 100 deep
+  fail with a line that says so.
 - **Changed** `verify_signoff.clean_merge_pr_parent` to `clean_merge_parents`,
   which returns both parents of a clean merge and ranks neither. Escrow
   recovery no longer picks a merge parent by position (it could hand back
