@@ -1,7 +1,7 @@
 name: 'Verify Git Signoff Attestation'
 description: >-
   CI check that verifies GSA human-comprehension attestations (/git-signoff)
-  against your repository. Backs an "attested by humans" badge.
+  against your repository. Backs a "signed off by humans" badge.
 branding:
   icon: 'user-check'
   color: 'green'

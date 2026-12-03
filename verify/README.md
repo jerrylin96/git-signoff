@@ -1,4 +1,4 @@
-# attested by humans — GSA verifier check & badge
+# signed off by humans — GSA verifier check & badge
 
 A GitHub Actions check that verifies **Git Signoff Attestations** — the
 machine-parsable records `/git-signoff` writes after a human passes a Socratic
@@ -29,7 +29,7 @@ This automatically scaffolds the workflow, selects your domain interview profile
 **1.** Add `.github/workflows/git-signoff.yml` to your repository:
 
 ```yaml
-name: attested by humans
+name: signed off by humans
 
 on:
   pull_request:
@@ -58,12 +58,12 @@ Download [`ruleset.json`](ruleset.json) and import it into your repository via *
 **3.** Add the badge to your README:
 
 ```markdown
-[![attested by humans](https://github.com/OWNER/REPO/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/git-signoff.yml)
+[![signed off by humans](https://github.com/OWNER/REPO/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/git-signoff.yml)
 ```
 
 Done. Pull requests now fail the check until the branch ends in a valid
 attestation (run `/git-signoff` before merging), and your default branch badge
-reads **attested by humans: passing**.
+reads **signed off by humans: passing**.
 
 Pin tags do not move. Backward-compatible fixes ship as new `verify-v1.x`
 tags; a breaking change to the action's inputs or pass criteria would ship

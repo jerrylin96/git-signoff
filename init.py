@@ -83,7 +83,20 @@ or lower pass criteria:
 """,
 }
 
-WORKFLOW_TEMPLATE = """name: attested by humans
+# The workflow's name is what its badge says. One name serves both interview
+# settings, so it claims only what both deliver: a named human signed off.
+# Through init-v10 it was "attested by humans", which promises an interview
+# that a check accepting a recorded skip cannot promise.
+BADGE_NAME = "signed off by humans"
+LEGACY_BADGE_NAME = "attested by humans"
+# The alt text of a badge an earlier init wrote: the old name on an image of
+# this workflow's badge. Bytes, so a rewrite leaves line endings alone.
+_LEGACY_BADGE_ALT = re.compile(
+    rb"\[!\[" + LEGACY_BADGE_NAME.encode("ascii") + rb"\]\("
+    rb"(?=https://github\.com/[^\s)]+/actions/workflows/git-signoff\.yml/badge\.svg\))"
+)
+
+WORKFLOW_TEMPLATE = """name: signed off by humans
 
 on:
   pull_request:
@@ -769,10 +782,17 @@ def single_destination_hint(
     )
 
 
+def _rename_legacy_badge(readme_bytes: bytes) -> bytes:
+    """The README with the alt text of a badge init wrote under the old name
+    brought up to BADGE_NAME. Nothing else is touched: not another alt text on
+    this badge, not the old words anywhere else."""
+    return _LEGACY_BADGE_ALT.sub(b"[![" + BADGE_NAME.encode("ascii") + b"](", readme_bytes)
+
+
 def inject_readme_badge(repo_root: Path, slug: str) -> Path:
     readme = repo_root / "README.md"
     ensure_no_symlink_in_path(repo_root, readme)
-    badge_md = f"[![attested by humans](https://github.com/{slug}/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/{slug}/actions/workflows/git-signoff.yml)"
+    badge_md = f"[![{BADGE_NAME}](https://github.com/{slug}/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/{slug}/actions/workflows/git-signoff.yml)"
     
     if not readme.is_file():
         readme.write_text(f"# {slug.split('/')[-1]}\n\n{badge_md}\n", encoding="utf-8")
@@ -785,13 +805,19 @@ def inject_readme_badge(repo_root: Path, slug: str) -> Path:
         raise RuntimeError(f"README.md is not valid UTF-8: {e}") from e
         
     if "actions/workflows/git-signoff.yml/badge.svg" in text:
-        return readme  # already present
+        # Already present. init writes the workflow under BADGE_NAME, so that
+        # is what the image says; the alt text init wrote has to follow it.
+        renamed = _rename_legacy_badge(raw_bytes)
+        if renamed != raw_bytes:
+            readme.write_bytes(renamed)
+        return readme
     if "actions/workflows/signoff.yml" in text:
         # A badge from an install predating the git-signoff rename (init-v6 and
         # earlier): point it at the renamed workflow, preserving line endings.
-        readme.write_bytes(raw_bytes.replace(b"actions/workflows/signoff.yml", b"actions/workflows/git-signoff.yml"))
+        repointed = raw_bytes.replace(b"actions/workflows/signoff.yml", b"actions/workflows/git-signoff.yml")
+        readme.write_bytes(_rename_legacy_badge(repointed))
         return readme
-    if "attested by humans" in text:
+    if BADGE_NAME in text or LEGACY_BADGE_NAME in text:
         return readme  # a hand-written badge or mention; never inject a second one
         
     is_crlf = b"\r\n" in raw_bytes

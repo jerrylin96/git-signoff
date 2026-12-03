@@ -289,7 +289,7 @@ def test_vendor_skill_invalid_source_fails(temp_git_repo, tmp_path):
 def test_inject_readme_badge_under_h1(temp_git_repo):
     init.inject_readme_badge(temp_git_repo, slug="org/my-project")
     content = (temp_git_repo / "README.md").read_text(encoding="utf-8")
-    assert content.startswith("# Test Project\n\n[![attested by humans](https://github.com/org/my-project/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/org/my-project/actions/workflows/git-signoff.yml)\n")
+    assert content.startswith("# Test Project\n\n[![signed off by humans](https://github.com/org/my-project/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/org/my-project/actions/workflows/git-signoff.yml)\n")
 
 
 def test_inject_readme_badge_idempotent(temp_git_repo):
@@ -317,7 +317,7 @@ def test_inject_readme_badge_code_fence(tmp_path):
     readme.write_text("```bash\n# install curl\ncurl -O x\n```\n\n# Actual Title\n\nSome body.\n", encoding="utf-8")
     init.inject_readme_badge(repo, slug="org/fenced-project")
     content = readme.read_text(encoding="utf-8")
-    assert "# Actual Title\n\n[![attested by humans]" in content
+    assert "# Actual Title\n\n[![signed off by humans]" in content
 
 
 # --- T1.4: Working Tree Safety & Branch Management ---
@@ -2588,7 +2588,8 @@ def test_setup_ruleset_reports_why_it_fell_back(temp_git_repo, monkeypatch, caps
 def test_inject_readme_badge_migrates_legacy_signoff_workflow_url(temp_git_repo):
     """A README badge from an install before the git-signoff rename points at
     workflows/signoff.yml; re-running init rewrites it to git-signoff.yml
-    instead of leaving a badge for a workflow file the scaffold no longer writes."""
+    instead of leaving a badge for a workflow file the scaffold no longer writes.
+    Its alt text is brought up to the name that workflow now carries."""
     readme = temp_git_repo / "README.md"
     legacy = (
         "# Test Project\r\n\r\n"
@@ -2598,16 +2599,116 @@ def test_inject_readme_badge_migrates_legacy_signoff_workflow_url(temp_git_repo)
     readme.write_bytes(legacy.encode("utf-8"))
     init.inject_readme_badge(temp_git_repo, "org/my-project")
     content = readme.read_bytes()
-    assert content == legacy.replace("actions/workflows/signoff.yml", "actions/workflows/git-signoff.yml").encode("utf-8")
+    assert content == (
+        legacy.replace("actions/workflows/signoff.yml", "actions/workflows/git-signoff.yml")
+        .replace("[![attested by humans]", "[![signed off by humans]")
+        .encode("utf-8")
+    )
     assert content.count(b"badge.svg") == 1
     assert b"\r\n" in content  # line endings preserved
 
 
-def test_inject_readme_badge_does_not_duplicate_a_hand_written_mention(temp_git_repo):
+@pytest.mark.parametrize("name", ["signed off by humans", "attested by humans"])
+def test_inject_readme_badge_does_not_duplicate_a_hand_written_mention(temp_git_repo, name):
+    """Under the current name or the one before it (through init-v10)."""
     readme = temp_git_repo / "README.md"
-    readme.write_text("# Test Project\n\nThis repo is attested by humans (see CI).\n", encoding="utf-8")
+    before = f"# Test Project\n\nThis repo is {name} (see CI).\n"
+    readme.write_text(before, encoding="utf-8")
     init.inject_readme_badge(temp_git_repo, "org/my-project")
-    assert "badge.svg" not in readme.read_text(encoding="utf-8")
+    assert readme.read_text(encoding="utf-8") == before
+
+
+# --- the name of the badge ("signed off by humans", init-v11) ------------------
+#
+# The badge image is GitHub's rendering of the workflow's `name:`. Through
+# init-v10 that name was "attested by humans", which promises an interview. A
+# check that accepts a recorded skip cannot promise one, so there is one name
+# for both settings, and it claims only what both deliver: a named human
+# signed off.
+
+OLD_BADGE = (
+    "[![attested by humans](https://github.com/org/my-project/actions/workflows/git-signoff.yml/badge.svg)]"
+    "(https://github.com/org/my-project/actions/workflows/git-signoff.yml)"
+)
+NEW_BADGE = OLD_BADGE.replace("[![attested by humans]", "[![signed off by humans]")
+
+
+def test_the_workflow_and_the_badge_carry_one_name(temp_git_repo):
+    """The image shows the workflow's name; the alt text is what a screen
+    reader says in its place. They have to say the same thing."""
+    workflow = init.scaffold_workflow(temp_git_repo).read_text(encoding="utf-8")
+    assert workflow.splitlines()[0] == f"name: {init.BADGE_NAME}"
+    init.inject_readme_badge(temp_git_repo, slug="org/my-project")
+    assert f"[![{init.BADGE_NAME}](" in (temp_git_repo / "README.md").read_text(encoding="utf-8")
+    assert init.BADGE_NAME == "signed off by humans"
+
+
+def test_this_repository_uses_the_name_it_scaffolds():
+    """A rename that reaches the template and not this repository's own
+    workflow (or the other way round) leaves two names in circulation."""
+    root = Path(init.__file__).resolve().parent
+    own_workflow = (root / ".github" / "workflows" / "git-signoff.yml").read_text(encoding="utf-8")
+    assert own_workflow.splitlines()[0] == f"name: {init.BADGE_NAME}"
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert f"[![{init.BADGE_NAME}](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml/badge.svg)" in readme
+    for path in ("README.md", "verify/README.md", "verify/action.yml", "site/index.html"):
+        assert init.LEGACY_BADGE_NAME not in (root / path).read_text(encoding="utf-8"), path
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_a_rerun_renames_the_badge_init_wrote_under_the_old_name(temp_git_repo, newline):
+    readme = temp_git_repo / "README.md"
+    before = newline.join(["# Test Project", "", OLD_BADGE, "", "A test repository.", ""])
+    readme.write_bytes(before.encode("utf-8"))
+    init.inject_readme_badge(temp_git_repo, "org/my-project")
+    after = readme.read_bytes()
+    assert after == before.replace(OLD_BADGE, NEW_BADGE).encode("utf-8")  # the alt text and nothing else
+    init.inject_readme_badge(temp_git_repo, "org/my-project")
+    assert readme.read_bytes() == after
+
+
+def test_a_rerun_renames_the_badge_of_a_repository_that_has_since_moved(temp_git_repo):
+    """The badge still points at the old owner; the workflow file in the URL
+    is what makes it this check's badge."""
+    readme = temp_git_repo / "README.md"
+    readme.write_text(f"# Test Project\n\n{OLD_BADGE}\n", encoding="utf-8")
+    init.inject_readme_badge(temp_git_repo, "new-owner/renamed")
+    assert readme.read_text(encoding="utf-8") == f"# Test Project\n\n{NEW_BADGE}\n"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # someone's own alt text on this check's badge
+        "[![CI gate](https://github.com/org/my-project/actions/workflows/git-signoff.yml/badge.svg)](https://example.org)",
+        # the old words as the alt text of some other image, beside this check's badge
+        "[![gate](https://github.com/org/my-project/actions/workflows/git-signoff.yml/badge.svg)](https://example.org) "
+        "[![attested by humans](https://example.org/their-own-badge.svg)](https://example.org)",
+        # the old words in prose, next to this check's badge under another alt text
+        "[![gate](https://github.com/org/my-project/actions/workflows/git-signoff.yml/badge.svg)](https://example.org) attested by humans",
+    ],
+)
+def test_a_rerun_rewrites_only_the_alt_text_init_wrote(temp_git_repo, line):
+    readme = temp_git_repo / "README.md"
+    before = f"# Test Project\n\n{line}\n"
+    readme.write_text(before, encoding="utf-8")
+    init.inject_readme_badge(temp_git_repo, "org/my-project")
+    assert readme.read_text(encoding="utf-8") == before
+
+
+def test_a_rerun_of_init_renames_the_workflow_and_the_badge_together(temp_git_repo):
+    """End to end: an install made under the old name, then init run again."""
+    _install_a_workflow_from_before_the_option(temp_git_repo)
+    readme = temp_git_repo / "README.md"
+    readme.write_text(f"# Test Project\n\n{OLD_BADGE}\n\nA test repository.\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=temp_git_repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "badge from an earlier init"], cwd=temp_git_repo, check=True)
+    _init(temp_git_repo)
+    workflow = (temp_git_repo / ".github" / "workflows" / "git-signoff.yml").read_text(encoding="utf-8")
+    assert workflow.splitlines()[0] == "name: signed off by humans"
+    committed = subprocess.check_output(["git", "show", "HEAD:README.md"], cwd=temp_git_repo, text=True)
+    assert committed == f"# Test Project\n\n{NEW_BADGE}\n\nA test repository.\n"
+    assert subprocess.check_output(["git", "status", "--porcelain"], cwd=temp_git_repo, text=True) == ""
 
 
 def test_unborn_repo_fallback_ignores_gits_auto_detected_identity(tmp_path, monkeypatch):

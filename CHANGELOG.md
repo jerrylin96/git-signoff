@@ -104,6 +104,16 @@ dates on `origin`.
   policy is a line in the workflow file, which a pull request can edit like
   any other line of it; `verify/README.md` ("Interview policy") says how to
   protect it.
+- **Renamed** the badge and the workflow from "attested by humans" to
+  "signed off by humans". The badge is GitHub's rendering of the workflow's
+  `name:`, and one name has to be true under both `interview` settings:
+  "attested" promises an interview, which a check that accepts a skip record
+  cannot. `init-v11` writes the new name. A re-run over an earlier install
+  renames the workflow and the alt text of the badge init wrote, and nothing
+  else in the README. A workflow installed by hand keeps its name until its
+  `name:` line is edited. The required check is the job, `verify-signoff`,
+  and does not change; anything of yours that refers to the workflow by name,
+  such as a `workflow_run` trigger, needs the new name.
 - **Changed** the verify action's last step to read `require` from the
   environment, like its other inputs, instead of from the script text.
 - **Fixed** the failure line for a merge commit where Git cannot compute the

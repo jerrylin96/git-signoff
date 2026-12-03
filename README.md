@@ -1,6 +1,6 @@
 # git-signoff — Git Signoff Attestation (GSA)
 
-[![attested by humans](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml)
+[![signed off by humans](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml)
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.22683016-blue)](https://doi.org/10.5281/zenodo.22683016)
 
 **Verify that a human actually understands an AI-assisted diff before it merges.**
@@ -90,7 +90,7 @@ The script automatically:
 1. Detects your repo, branch, and stack (suggests science or general software profile).
 2. Vendors the `/git-signoff` skill into `.claude/skills/git-signoff/` and/or `.agents/skills/git-signoff` (cross-client convention, auto-detected from repository markers, or explicitly chosen via `--skill-target {auto,claude,agents,both}`) — committed with your repo, it loads for every collaborator, across Claude Code, Antigravity, Codex, Cursor, and other agent harnesses alike, with nothing account-scoped to install.
 3. Scaffolds `.github/workflows/git-signoff.yml` and `.git-signoff/profile.md`, and asks whether a signoff may [skip the interview](#signing-off-without-the-interview) here (`--interview optional` or `--interview required`).
-4. Injects the **attested by humans** badge into your `README.md`.
+4. Injects the **signed off by humans** badge into your `README.md`.
 5. Automates GitHub Ruleset protection (via `gh` CLI or a 1-click settings link).
 6. Creates feature branch `git-signoff/init` with your scaffolded setup ready for you to run `/git-signoff` and merge.
 
@@ -325,11 +325,11 @@ interview: a [skip record](#signing-off-without-the-interview)).
 Verification survives squash merges via the reviewed **tree SHA** and the
 notes mirror — lookup order in [gsa-core.md §5](skills/git-signoff/specs/gsa-core.md).
 
-**Show it: the badge & CI gate.** A two-minute GitHub Actions check turns attestations into a visible, enforceable claim — PRs fail until the branch ends in a valid attestation, and your README carries an **attested by humans** badge (the one at the top of this file):
+**Show it: the badge & CI gate.** A two-minute GitHub Actions check turns attestations into a visible, enforceable claim — PRs fail until the branch ends in a valid attestation, and your README carries a **signed off by humans** badge (the one at the top of this file):
 
 ```yaml
 # .github/workflows/git-signoff.yml
-name: attested by humans
+name: signed off by humans
 on:
   pull_request:
   push:
@@ -388,7 +388,7 @@ this repository signs off its own branches, and the resulting attestations
 are in its history (`git log --grep='SIGNOFF'`).
 Phase 5 (tracked in [docs/roadmap.md](docs/roadmap.md))
 adds the production surface: a [project website](https://jerrylin96.github.io/git-signoff/),
-the [attested-by-humans badge + CI verifier](verify/README.md),
+the [signed-off-by-humans badge + CI verifier](verify/README.md),
 automated `refs/notes/signoff` recovery, an openly licensed
 [protocol specification](skills/git-signoff/specs/gsa-core.md) with
 [conformance vectors](conformance/README.md) for third-party implementations, and a reviewed

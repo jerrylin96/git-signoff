@@ -53,6 +53,12 @@ NAME, "interview": "optional" | "required"}`), `.git-signoff/ruleset.json` (rend
 `verify/ruleset.json` template keeps `~DEFAULT_BRANCH`), `README.md` (badge),
 and the skill folder(s) with a `VENDORED-FROM` stamp (source, ref, commit).
 
+The workflow is named `signed off by humans`, and that name is what its badge
+says. Through `init-v10` it was `attested by humans`. A re-run over such an
+install rewrites the workflow under the new name and renames the alt text of
+the badge init wrote, and nothing else in the README: a README that already
+has this workflow's badge, or mentions either name, never gets a second one.
+
 Exit status: `0` success, `1` any error (message on stderr; `--verbose` adds
 the traceback). Untracked OS metadata (`.DS_Store`, `Thumbs.db`,
 `desktop.ini`) does not count as a dirty tree.

@@ -567,14 +567,14 @@ Signoff-Agent: … interview=standard/your-lab-id/sha256:5fd075753d5b</code></pr
       repository’s history: pull requests fail until the branch ends in a valid
       attestation, and your README carries the badge.</p>
       <div class="badge-strip">
-        <span class="badge-visual" role="img" aria-label="Badge reading: attested by humans, passing">
-          <span class="l">attested by humans</span><span class="r">passing</span>
+        <span class="badge-visual" role="img" aria-label="Badge reading: signed off by humans, passing">
+          <span class="l">signed off by humans</span><span class="r">passing</span>
         </span>
         <span class="badge-note">Green means: a named human understood this
         code and accepted accountability — no more, no less.</span>
       </div>
       <pre class="cmd"><code><span class="c"># .github/workflows/git-signoff.yml</span>
-name: attested by humans
+name: signed off by humans
 on:
   pull_request:
   push: { branches: [ main ] }

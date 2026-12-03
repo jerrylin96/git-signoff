@@ -54,7 +54,8 @@ def test_site_covers_audit_walkthrough():
 
 def test_site_advertises_badge_and_verifier():
     html = _html()
-    assert "attested by humans" in html
+    assert "signed off by humans" in html
+    assert "attested by humans" not in html, "the badge was renamed with init-v11; the site must not show the old name"
     assert "jerrylin96/git-signoff/verify@verify-v1.8" in html
     assert "verify@main" not in html, "site must show the pinned verifier tag, like README and the scaffold"
 
