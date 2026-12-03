@@ -455,6 +455,16 @@ def clean_merge_parents(repo, commit, tree):
     return (first, second), None
 
 
+def _no_merge_since(repo, attestation, commit):
+    """True when `commit` descends from the attestation commit through
+    single-parent commits only. Its history is then the attested history plus
+    those commits: nothing was merged in that the attestation did not see."""
+    if not _is_ancestor(repo, attestation, commit):
+        return False
+    merges = git(repo, "rev-list", "--count", "--merges", f"{attestation}..{commit}", check=False)
+    return merges.returncode == 0 and merges.stdout.strip() == "0"
+
+
 def _is_ancestor(repo, commit, of):
     """True when `commit` is `of` or an ancestor of it, False when it is not,
     None when git could not tell (which callers treat as a failure)."""
@@ -479,6 +489,7 @@ class _HeadRun:
         self.label = base[:7] if base and SHA_RE.match(base) else base
         self.gap = None
         self.verdicts = {}
+        self.detailed = set()
         if not base:
             self.gap = "no trusted base was given (--base)"
             return
@@ -564,7 +575,14 @@ def _check_merge(repo, commit, parents, scan_refs, run, depth):
                 reason = f"is not attested, and {run.gap}"
             return False, [f"FAIL: {prefix} parent {parent[:7]} {reason}", *[f"  {line}" for line in lines]]
         accounted.append(f"{parent[:7]} (attested)")
-        detail += [f"  {line}" for line in lines]
+        # A commit reached along several paths is written out the first time
+        # only. Two branches that keep merging each other double the number of
+        # paths with every merge, and the report with it.
+        if parent in run.detailed:
+            detail.append(f"  PASS: {parent[:7]} is accounted for above")
+        else:
+            run.detailed.add(parent)
+            detail += [f"  {line}" for line in lines]
     return True, [f"PASS: {prefix} is a clean merge of {' and '.join(accounted)}", *detail]
 
 
@@ -577,7 +595,8 @@ def _check_head(repo, target, scan_refs, run, depth):
     depends on its parents' histories, which decide the merge base; a tree
     records no history, and a commit built by hand around a reviewed tree has
     whatever history its author gave it. So below the target an attestation
-    counts only when it names the commit."""
+    counts only when it names the commit, or when the commit follows the
+    attestation commit with the reviewed tree and no merge in between."""
     as_parent = depth > 0
     commit = git(repo, "rev-parse", f"{target}^{{commit}}").stdout.strip()
     tree = git(repo, "rev-parse", f"{commit}^{{tree}}").stdout.strip()
@@ -590,6 +609,11 @@ def _check_head(repo, target, scan_refs, run, depth):
         parent_tree = ""
         if parent:
             parent_tree = git(repo, "rev-parse", f"{parent}^{{tree}}", check=False).stdout.strip()
+        own_parents = git(repo, "log", "-1", "--format=%P", commit).stdout.split()
+        if len(own_parents) != 1:
+            # A second parent is a merge the attestation says nothing about
+            # (commit_evidence asks the same of an attestation in the history).
+            problems.append(f"attestation commit has {len(own_parents)} parents (an attestation commit has exactly one)")
         if trailers.get("Signoff-Reviewed-Commit-SHA", [None])[0] != parent:
             problems.append("attestation commit does not attest its parent")
         if not parent_tree or tree != parent_tree:
@@ -630,8 +654,11 @@ def _check_head(repo, target, scan_refs, run, depth):
             continue
         how = _earned_anchor(repo, sha, trailers, commit, tree)
         if how == "reviewed tree" and as_parent:
-            tree_only = tree_only or source
-        elif how:
+            if not _no_merge_since(repo, sha, commit):
+                tree_only = tree_only or source
+                continue
+            how = "reviewed tree, no merge since the attestation"
+        if how:
             return True, [
                 f"PASS: {commit[:7]} attested via {source} ({how})",
                 f"  {describe(trailers)}",

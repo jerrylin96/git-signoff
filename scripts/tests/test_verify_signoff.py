@@ -880,6 +880,100 @@ def test_head_mode_a_note_that_names_the_parent_commit_attests_it_wherever_it_ha
     assert lines[1] == f"  PASS: {reviewed[:7]} attested via note on tree"
 
 
+def test_head_mode_a_parent_that_follows_its_attestation_in_a_straight_line_still_counts(repo):
+    """Commits made after the attestation that leave the reviewed tree in place
+    (an empty commit to run CI again, a change and its revert) add no history
+    but themselves, so the commit merges exactly as the reviewed one would."""
+    _branch_with_work(repo, "feature", attested=True)
+    attestation = _sha(repo)
+    commit_file(repo, "oops.txt", "pushed after the sign-off", "one more change")
+    git(repo, "rm", "-q", "oops.txt")
+    git(repo, "commit", "-q", "-m", "take it back")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
+    restored = _sha(repo)
+    assert _sha(repo, f"{restored}^{{tree}}") == _sha(repo, f"{attestation}^{{tree}}")
+    _advance_main(repo)
+    updated = _merge(repo, "feature", "main", "Merge branch 'main' into feature")
+
+    ok, lines = verify_signoff.check_head(str(repo), updated, base="main")
+    assert ok, lines
+    assert lines[1] == (
+        f"  PASS: {restored[:7]} attested via commit {attestation[:7]} (reviewed tree, no merge since the attestation)"
+    )
+
+
+def test_head_mode_a_reviewed_tree_does_not_carry_a_parent_across_a_merge(repo):
+    """`git merge -s ours main` keeps the branch's tree and records main as
+    merged. The reviewed tree is still there, the attestation is still in the
+    history, and a later clean merge now leaves out what main had gained: the
+    history between the attestation and the parent is no longer the reviewed
+    history alone."""
+    _branch_with_work(repo, "feature", attested=True)
+    attestation = _sha(repo)
+    git(repo, "checkout", "-q", "main")
+    commit_file(repo, "a.txt", "hello, with the fix", "fix a.txt")
+    git(repo, "checkout", "-q", "feature")
+    git(repo, "merge", "-q", "-s", "ours", "-m", "Merge branch 'main' into feature", "main")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
+    kept = _sha(repo)
+    assert _sha(repo, f"{kept}^{{tree}}") == _sha(repo, f"{attestation}^{{tree}}")
+    _branch_with_work(repo, "other", start="main~1", attested=True)
+    merged = _merge(repo, "feature", "other")
+    assert git(repo, "show", f"{merged}:a.txt").stdout == "hello"  # main's fix is not in it
+
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="main")
+    assert not ok
+    assert lines[0] == f"FAIL: merge commit {merged[:7]} parent {kept[:7]} is neither attested nor part of base main"
+    assert lines[1].startswith(f"  FAIL: {kept[:7]} is covered only by its reviewed tree (commit {attestation[:7]})")
+
+
+def test_head_mode_rejects_an_attestation_commit_with_a_second_parent(repo):
+    """An attestation commit has one parent, the commit it attests. A second
+    parent is a merge the attestation says nothing about: with main's tip as
+    that parent and the reviewed tree kept, merging the pull request drops
+    what main has gained since the review."""
+    reviewed = _branch_with_work(repo, "feature", attested=False)
+    tree = _sha(repo, f"{reviewed}^{{tree}}")
+    main_tip = _advance_main(repo)
+    forged = git(
+        repo, "commit-tree", "-p", reviewed, "-p", main_tip, "-m", attestation_message(reviewed, tree), tree
+    ).stdout.strip()
+
+    ok, lines = verify_signoff.check_head(str(repo), forged, base="main")
+    assert not ok
+    assert lines == [
+        f"FAIL: {forged} is a malformed attestation commit: "
+        "attestation commit has 2 parents (an attestation commit has exactly one)"
+    ]
+    # ...and as a merge parent it vouches for nothing either
+    git(repo, "branch", "forged", forged)
+    _branch_with_work(repo, "other", start="main~1", attested=True)
+    merged = _merge(repo, "forged", "other")
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="main")
+    assert not ok
+    assert "is a malformed attestation commit" in lines[1]
+
+
+def test_head_mode_reports_a_commit_reached_twice_only_once(repo):
+    """Two long-lived branches that keep merging each other form a ladder: each
+    rung is reachable along twice as many paths as the one above it. Every
+    commit is judged once, and its verdict is written out once; later mentions
+    are one line. Repeating it in full doubled the report with every rung."""
+    left = _branch_with_work(repo, "left", attested=True)
+    right = _branch_with_work(repo, "right", attested=True)
+    tree = git(repo, "merge-tree", "--write-tree", left, right).stdout.split()[0]
+    rungs = 16
+    for _ in range(rungs):
+        left, right = (
+            git(repo, "commit-tree", "-p", a, "-p", b, "-m", "sync", tree).stdout.strip()
+            for a, b in ((left, right), (right, left))
+        )
+    ok, lines = verify_signoff.check_head(str(repo), left)
+    assert ok, lines[:3]
+    assert len(lines) < 10 * rungs
+    assert sum("is accounted for above" in line for line in lines) >= rungs - 1
+
+
 def test_head_mode_stops_at_the_merge_depth_bound(repo, monkeypatch):
     _branch_with_work(repo, "feature", attested=True)
     for n in (1, 2, 3):
