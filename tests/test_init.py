@@ -783,6 +783,73 @@ def test_rerun_keeps_an_installed_optional_setting_and_the_flag_overrides_either
     assert _interview_written(other) == ("required", "required")
 
 
+# The setup branch starts from the integration branch, whatever is checked out
+# when init runs. The installed setting has to be read from that same commit:
+# read from the checkout, a branch cut before the install looks like a first
+# install, and the re-run would start accepting skip records unasked.
+
+def _checkout_a_branch_from_before_the_install(repo, name="cut-before-the-install"):
+    subprocess.run(["git", "branch", "-q", name], cwd=repo, check=True)
+    return name
+
+
+def test_rerun_from_a_branch_cut_before_the_install_keeps_the_interview_required(temp_git_repo):
+    older = _checkout_a_branch_from_before_the_install(temp_git_repo)
+    _install_a_workflow_from_before_the_option(temp_git_repo)  # on main
+    subprocess.run(["git", "checkout", "-q", older], cwd=temp_git_repo, check=True)
+    assert not (temp_git_repo / ".github").exists(), "the checked-out branch must not carry the workflow"
+    result = _init(temp_git_repo)
+    assert result.interview == "required"
+    assert _interview_written(temp_git_repo) == ("required", "required")
+    # and the setup commit sits on main, where the setting was read
+    on_main = subprocess.run(["git", "merge-base", "--is-ancestor", "main", "HEAD"], cwd=temp_git_repo)
+    assert on_main.returncode == 0
+
+
+def test_rerun_follows_the_integration_branch_not_the_checked_out_one(temp_git_repo):
+    """Both branches carry a workflow and they disagree; main is where the
+    setup branch starts, so main's word is the one kept."""
+    older = _checkout_a_branch_from_before_the_install(temp_git_repo, "says-nothing")
+    _install_a_workflow_from_before_the_option(temp_git_repo, extra="        with:\n          interview: optional\n")  # main
+    subprocess.run(["git", "checkout", "-q", older], cwd=temp_git_repo, check=True)
+    _install_a_workflow_from_before_the_option(temp_git_repo)  # the checked-out branch says nothing
+    result = _init(temp_git_repo)
+    assert result.interview == "optional"
+    assert _interview_written(temp_git_repo) == ("optional", "optional")
+
+
+def test_existing_interview_setting_reads_the_commit_it_is_given(temp_git_repo):
+    older = _checkout_a_branch_from_before_the_install(temp_git_repo)
+    _install_a_workflow_from_before_the_option(temp_git_repo, extra="        with:\n          interview: optional\n")
+    assert init.existing_interview_setting(temp_git_repo, "main") == "optional"
+    assert init.existing_interview_setting(temp_git_repo, older) is None  # no workflow there: a first install
+    # ... whatever the checkout holds meanwhile
+    workflow = temp_git_repo / ".github" / "workflows" / "git-signoff.yml"
+    workflow.write_text(workflow.read_text(encoding="utf-8").replace("interview: optional", "interview: required"), encoding="utf-8")
+    assert init.existing_interview_setting(temp_git_repo, "main") == "optional"
+    assert init.existing_interview_setting(temp_git_repo) == "required"  # no commit named: the checkout
+    workflow.unlink()
+    assert init.existing_interview_setting(temp_git_repo, "main") == "optional"
+    assert init.existing_interview_setting(temp_git_repo, older) is None
+
+
+def test_existing_interview_setting_requires_the_interview_when_the_commit_cannot_be_read(temp_git_repo):
+    """Not knowing is not the same as a first install."""
+    _install_a_workflow_from_before_the_option(temp_git_repo, extra="        with:\n          interview: optional\n")
+    assert init.existing_interview_setting(temp_git_repo, "no-such-revision") == "required"
+
+
+def test_the_setup_branch_and_the_installed_setting_use_one_base(temp_git_repo):
+    """Local integration branch first, origin's when this clone has none, the
+    checkout (None) when neither exists."""
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=temp_git_repo, text=True).strip()
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", head], cwd=temp_git_repo, check=True)
+    assert init.setup_base(temp_git_repo, "main") == "main"  # this clone's own, though origin has one too
+    assert init.setup_base(temp_git_repo, "develop") is None
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/develop", head], cwd=temp_git_repo, check=True)
+    assert init.setup_base(temp_git_repo, "develop") == "origin/develop"
+
+
 def test_rerun_flag_can_open_an_install_that_required_the_interview(temp_git_repo):
     _install_a_workflow_from_before_the_option(temp_git_repo)
     assert _init(temp_git_repo, interview="optional").interview == "optional"

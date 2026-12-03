@@ -85,7 +85,9 @@ dates on `origin`.
   - `init.py --interview {optional,required}` asks, and writes the answer to
     the workflow and to the config. A first install defaults to `optional`;
     running it over an existing install keeps what that workflow does, and a
-    workflow that does not mention the input requires the interview.
+    workflow that does not mention the input requires the interview. The
+    installed workflow is read from the integration branch, where the setup
+    branch starts, whatever branch is checked out.
   - An interview can follow a skip: `attest.py prepare` accepts a tip that is
     a sound skip record, with a warning, and the attestation is written on
     top of it. `attest.py targets` lists such a branch where the config

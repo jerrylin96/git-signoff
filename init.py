@@ -234,18 +234,57 @@ def scaffold_config(repo_root: Path, integration_branch: str, interview: str = I
     return config_file
 
 
-def existing_interview_setting(repo_root: Path) -> Optional[str]:
+WORKFLOW_RELPATH = ".github/workflows/git-signoff.yml"
+
+
+def setup_base(repo_root: Path, integration_branch: str) -> Optional[str]:
+    """The revision the setup branch starts from: the integration branch as
+    this clone has it, else origin's. None when neither exists (an unborn
+    repository, a branch name nobody has yet); the setup branch then starts
+    from HEAD."""
+    for rev in (integration_branch, f"origin/{integration_branch}"):
+        known = subprocess.run(
+            ["git", "rev-parse", "--verify", f"{rev}^{{commit}}"], cwd=repo_root, capture_output=True, text=True
+        )
+        if known.returncode == 0:
+            return rev
+    return None
+
+
+def existing_interview_setting(repo_root: Path, base: Optional[str] = None) -> Optional[str]:
     """What the check already installed here does with a skip record: None when
     there is no workflow (a first install), "optional" when the workflow says
     so, "required" otherwise. A workflow that says nothing requires the
     interview, which is every install from before the option existed, so
-    running init again never starts accepting skip records unasked."""
-    wf_file = repo_root / ".github" / "workflows" / "git-signoff.yml"
-    if not wf_file.is_file():
-        return None
+    running init again never starts accepting skip records unasked.
+
+    `base` is the revision the setup branch starts from (setup_base), and the
+    workflow is read from that commit. The checkout may be on any branch: one
+    cut before the install has no workflow and would pass for a first
+    install. Without `base` the checkout is all there is to read. A workflow
+    that cannot be read requires the interview; not knowing is not a first
+    install."""
+    if base:
+        listed = subprocess.run(["git", "ls-tree", base, "--", WORKFLOW_RELPATH], cwd=repo_root, capture_output=True)
+        if listed.returncode != 0:
+            return "required"
+        if not listed.stdout.strip():
+            return None
+        shown = subprocess.run(["git", "show", f"{base}:{WORKFLOW_RELPATH}"], cwd=repo_root, capture_output=True)
+        if shown.returncode != 0:
+            return "required"
+        raw = shown.stdout
+    else:
+        wf_file = repo_root / WORKFLOW_RELPATH
+        if not wf_file.is_file():
+            return None
+        try:
+            raw = wf_file.read_bytes()
+        except OSError:
+            return "required"
     try:
-        text = wf_file.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
         return "required"
     says_optional = re.search(r"""^[ \t]*interview:[ \t]*(["']?)optional\1[ \t]*(#.*)?$""", text, re.MULTILINE)
     return "optional" if says_optional else "required"
@@ -1396,10 +1435,11 @@ def run_init(
 
     # Whether a signoff may skip the interview is chosen here as well, and
     # written to both places that read it (the workflow and the config). The
-    # word offered is what the repository does today: a workflow already
-    # installed keeps its setting, and one that says nothing requires the
-    # interview. An answer that is neither word stops the run. It is not read
-    # as the default, which on a first install lets the interview be skipped.
+    # word offered is what the repository does today, on the commit the setup
+    # branch will start from: a workflow already installed there keeps its
+    # setting, and one that says nothing requires the interview. An answer
+    # that is neither word stops the run. It is not read as the default, which
+    # on a first install lets the interview be skipped.
     if interview:
         chosen_interview = interview
     else:
@@ -1408,7 +1448,7 @@ def run_init(
             print("    optional: yes.   required: no, every signoff answers the interview.")
         chosen_interview = prompt_user(
             "Interview (optional or required)",
-            default=existing_interview_setting(root) or INTERVIEW_DEFAULT,
+            default=existing_interview_setting(root, setup_base(root, ctx.default_branch)) or INTERVIEW_DEFAULT,
             non_interactive=non_interactive,
         )
     chosen_interview = chosen_interview.strip().lower()
@@ -1500,12 +1540,9 @@ def run_init(
     # Step 0.6: Checkout target branch FIRST before scaffolding any files
     target_branch = resolve_branch_name(root, branch)
     base_ref = ctx.default_branch
-    verify_local = subprocess.run(["git", "rev-parse", "--verify", f"{base_ref}^{{commit}}"], cwd=root, capture_output=True, text=True)
-    verify_remote = subprocess.run(["git", "rev-parse", "--verify", f"origin/{base_ref}^{{commit}}"], cwd=root, capture_output=True, text=True)
-    if verify_local.returncode == 0:
-        proc = subprocess.run(["git", "checkout", "--no-track", "-b", target_branch, base_ref], cwd=root, capture_output=True, text=True)
-    elif verify_remote.returncode == 0:
-        proc = subprocess.run(["git", "checkout", "--no-track", "-b", target_branch, f"origin/{base_ref}"], cwd=root, capture_output=True, text=True)
+    start = setup_base(root, base_ref)
+    if start:
+        proc = subprocess.run(["git", "checkout", "--no-track", "-b", target_branch, start], cwd=root, capture_output=True, text=True)
     else:
         print(f"  ℹ️  Notice: Base branch '{base_ref}' not found locally or on origin; branching '{target_branch}' from HEAD.")
         proc = subprocess.run(["git", "checkout", "--no-track", "-b", target_branch], cwd=root, capture_output=True, text=True)

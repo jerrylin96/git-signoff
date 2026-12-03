@@ -311,7 +311,9 @@ one. Per-harness sources:
 | Generic / other | `N/A` | transcript scan → self-report | `N/A` |
 
 `interview=` records the intensity level actually run (cursory / standard /
-skeptical, post-escalation) and the active profile's `Profile-ID`. When no
+skeptical, post-escalation) and the active profile's `Profile-ID`. A skip
+record (SKILL.md Section 4) ends in `interview=skipped` instead: no level was
+run and no profile was applied. When no
 explicit modifier (`--quick` / `--deep`) is supplied, `/git-signoff` uses
 **adaptive intensity by default** — dynamically evaluating range diff semantics
 and blast radius per SKILL.md's classification precedence: Tier 0 (`cursory`
