@@ -302,7 +302,7 @@ jobs:
       - uses: jerrylin96/git-signoff/verify@verify-v1.8
 ```
 
-Supports standard merge strategies: **2-parent PR merges** (verifies clean merge tree & attested PR head in `head` mode), **fast-forward merges** (`head` mode), **squash merges** (`history` mode; in `head` mode when base is unchanged), and **rebase merges** (`history` mode; in `head` mode, re-run `/git-signoff` after rebase). Enforce strictly with preconfigured [`ruleset.json`](verify/ruleset.json). Full setup & badge markdown: [`verify/`](verify/README.md).
+Supports standard merge strategies: **2-parent merges**, both pull-request merges and *Update branch* (`head` mode verifies the clean merge tree and that each parent is attested or already on the base branch), **fast-forward merges** (`head` mode), **squash merges** (`history` mode; in `head` mode when base is unchanged), and **rebase merges** (`history` mode; in `head` mode, re-run `/git-signoff` after rebase). Enforce strictly with preconfigured [`ruleset.json`](verify/ruleset.json). Full setup & badge markdown: [`verify/`](verify/README.md).
 
 The protocol is harness-, model-, and vendor-neutral, and nothing is
 installed by name: the initializer is a curl-run script, and the skill folder

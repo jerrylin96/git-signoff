@@ -7,6 +7,29 @@ dates on `origin`.
 
 ## Unreleased (`verify-v1.8`, `init-v11`, escrow spec 1.0.2)
 
+- **Security:** closed a pull-request gate bypass in head mode's merge-commit
+  rule, present since `verify-v1.2` (issue class: a merge-commit check that
+  lets unreviewed changes through). A 2-parent merge passed when its second
+  parent was attested; its first parent was trusted by position. Merging the
+  protected branch into a branch nobody reviewed (`git merge main`, or GitHub's
+  *Update branch*, which the shipped ruleset's up-to-date requirement makes
+  routine) records the unreviewed tip first, so the branch passed. Every parent
+  of a clean merge must now be attested or already part of a trusted base that
+  the caller names: `verify_signoff.py --base REV`, or the action's new `base`
+  input, whose default `auto` reads it from the event (the pull request's
+  target branch; the merge group's base; the branch tip before a push to the
+  default or a protected branch, and the default branch for any other push).
+  **Behavior change:** without a base both parents must be attested, so a
+  direct `verify_signoff.py` run on a merge commit, and head mode on events
+  that carry no base (`workflow_dispatch`, `schedule`), fail until `--base` /
+  `base` is given. Pins `verify-v1.2` through `verify-v1.7` keep the old rule;
+  move to `verify-v1.8`.
+- **Changed** `verify_signoff.clean_merge_pr_parent` to `clean_merge_parents`,
+  which returns both parents of a clean merge and ranks neither. Escrow
+  recovery no longer picks a merge parent by position (it could hand back
+  another pull request's transcript): it follows a parent only when exactly one
+  is an attestation commit, and `escrow-recover` now prints the attestation and
+  reviewed commit the transcript belongs to.
 - **Added** an opt-in private Git transcript escrow pilot (`escrow.py` and
   `ESCROW.md`): `attest.py commit --escrow-config FILE` encrypts the attested
   transcript snapshot locally with `age` for native X25519 recipients and
@@ -17,7 +40,7 @@ dates on `origin`.
 - **Added** `attest.py escrow-store` and `attest.py escrow-recover` for
   post-commit retries, legacy digest-bearing attestations, and local decryption
   with byte-length and SHA-256 verification (including recovery across intact
-  escrow notes and clean two-parent PR merges).
+  escrow notes and clean two-parent merges with one attestation-commit parent).
 - **Added** offline `--dry-run` escrow checks warning about missing or invalid
   configuration, unusable recipient keys, missing `age` on `PATH`, `--no-push`,
   or an unavailable transcript without contacting remote servers.

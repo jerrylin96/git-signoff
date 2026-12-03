@@ -79,13 +79,18 @@ python3 .claude/skills/git-signoff/attest.py escrow-recover HEAD \
 ```
 
 Recovery decrypts locally, checks the exact length and SHA-256 against Git,
-and prints the verified count and digest. Add `--output /private/transcript.jsonl`
+and prints the verified count and digest, then the attestation and reviewed
+commit the transcript belongs to. Add `--output /private/transcript.jsonl`
 to export the verified bytes to a new owner-only file. Recovery also accepts
 a commit or tree-matching commit with one intact, locally available escrow
-note. For a clean two-parent PR merge without a matching escrow note, recovery
-checks the merge tree and follows the PR parent. After a fresh clone, fetch the notes into the verifier's mirror with
+note. For a clean two-parent merge without a matching escrow note, recovery
+checks the merge tree and follows a parent only when exactly one parent is an
+attestation commit; the output then says the transcript covers that parent and
+not the other. A merge does not record which side was reviewed, so recovery
+never picks one by position. After a fresh clone, fetch the notes into the verifier's mirror with
 `git fetch origin +refs/notes/signoff:refs/notes/signoff-verify` if using this
-path. For ambiguous or merged notes, use the original attestation commit.
+path. For ambiguous or merged notes, or a merge with no or two attestation
+parents, use the original attestation commit.
 
 If publication was interrupted, try recovery first. If the archive is missing,
 keep the local transcript and retry from the **original attestation commit**:

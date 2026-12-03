@@ -276,6 +276,67 @@ def test_resolve_clean_merge_and_direct_note(scratch_repo, tmp_path, monkeypatch
     assert resolve(repo, verify_signoff, "HEAD^", writing=False).digest == merged["transcript_digest"]
 
 
+def _attest_branch(repo, tmp_path, monkeypatch):
+    prepare(repo, tmp_path, monkeypatch)
+    return commit(repo, "--no-push", "--escrow-config", tmp_path / "unused.json")
+
+
+def test_resolve_merge_follows_its_one_attestation_parent_in_either_position(scratch_repo, tmp_path, monkeypatch):
+    """"Update branch" records the reviewed branch first and main second.
+    Following the second parent by position led wherever main's tip led."""
+    escrow = attest.load_sibling("escrow.py")
+    feature = _attest_branch(scratch_repo, tmp_path, monkeypatch)
+    git(scratch_repo, "checkout", "main")
+    commit_file(scratch_repo, "unrelated.txt", "main advanced", "advance main")
+    git(scratch_repo, "checkout", "feature")
+    git(scratch_repo, "merge", "--no-ff", "main", "-m", "Merge branch 'main' into feature")
+    updated = git(scratch_repo, "rev-parse", "HEAD").stdout.strip()
+    assert git(scratch_repo, "log", "-1", "--format=%P").stdout.split()[0] == feature["attestation_sha"]
+    snapshot = escrow.resolve_snapshot(attest.GitRepo(str(scratch_repo)), verify_signoff, "HEAD", writing=False)
+    assert snapshot.attestation == feature["attestation_sha"]
+    assert snapshot.merge == updated
+
+
+def test_resolve_merge_refuses_to_pick_a_parent_by_position(scratch_repo, tmp_path, monkeypatch):
+    escrow = attest.load_sibling("escrow.py")
+    repo = attest.GitRepo(str(scratch_repo))
+    _attest_branch(scratch_repo, tmp_path, monkeypatch)
+    git(scratch_repo, "checkout", "main")
+    git(scratch_repo, "merge", "--no-ff", "feature", "-m", "Merge pull request #1")
+    # Unreviewed work with main merged into it: [unreviewed tip, main's merge of
+    # pull request #1]. Position led to pull request #1's transcript.
+    git(scratch_repo, "checkout", "-q", "-b", "unreviewed", "main~1")
+    commit_file(scratch_repo, "unreviewed.txt", "nobody read this", "unreviewed work")
+    git(scratch_repo, "merge", "--no-ff", "main", "-m", "Merge branch 'main' into unreviewed")
+    with pytest.raises(escrow.EscrowError, match="0 attestation-commit parents"):
+        escrow.resolve_snapshot(repo, verify_signoff, "HEAD", writing=False)
+    # Two reviewed branches merged together: two transcripts, and the merge does not say which is meant.
+    git(scratch_repo, "checkout", "-q", "-b", "second", "main~1")
+    commit_file(scratch_repo, "second.txt", "second\n", "second feature")
+    _attest_branch(scratch_repo, tmp_path, monkeypatch)
+    git(scratch_repo, "merge", "--no-ff", "feature", "-m", "merge the first reviewed branch")
+    with pytest.raises(escrow.EscrowError, match="2 attestation-commit parents"):
+        escrow.resolve_snapshot(repo, verify_signoff, "HEAD", writing=False)
+
+
+def test_recovery_says_whose_transcript_it_is(scratch_repo, archive, tmp_path, monkeypatch):
+    settings, _, keys = archive
+    prepare(scratch_repo, tmp_path, monkeypatch)
+    result = commit(scratch_repo, "--escrow-config", settings)
+    assert result["escrow_stored"], result["warnings"]
+    attestation = result["attestation_sha"]
+    reviewed = git(scratch_repo, "rev-parse", f"{attestation}^").stdout.strip()
+    direct = recovery(scratch_repo, attestation, settings, keys["team"]).stdout.splitlines()
+    assert direct[1:] == [f"Transcript of attestation {attestation[:7]}, reviewed commit {reviewed[:7]}"]
+    git(scratch_repo, "checkout", "main")
+    commit_file(scratch_repo, "unrelated.txt", "main advanced", "advance main")
+    git(scratch_repo, "merge", "--no-ff", "feature", "-m", "Merge pull request #1")
+    merged = git(scratch_repo, "rev-parse", "HEAD").stdout.strip()
+    via_merge = recovery(scratch_repo, "HEAD", settings, keys["team"]).stdout.splitlines()
+    assert via_merge[1] == direct[1]
+    assert via_merge[2] == f"Reached through one parent of merge commit {merged[:7]}; the other parent is not covered by it"
+
+
 def test_archive_push_rewrite_respects_code_destination(scratch_repo, archive, tmp_path, monkeypatch):
     settings, private, _ = archive
     code = tmp_path / "code.git"

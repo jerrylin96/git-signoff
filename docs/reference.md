@@ -325,11 +325,14 @@ existing archive branch.
 fetches the archive commit from the repository in `--escrow-config` (`recipients`
 may be omitted by readers), validates `manifest.json` against the Git
 attestation (`TARGET` may be an attestation commit, a commit or tree-matching
-commit carrying one intact escrow note, or a clean two-parent PR merge whose PR
-head is attested), decrypts `transcript.age` locally with `age --decrypt --identity`,
-verifies exact byte length and SHA-256 against Git, and optionally writes the
-verified plaintext to `NEW_FILE` with mode `0600` (failing if `NEW_FILE`
-already exists).
+commit carrying one intact escrow note, or a clean two-parent merge exactly one
+of whose parents is an attestation commit), decrypts `transcript.age` locally
+with `age --decrypt --identity`, verifies exact byte length and SHA-256 against
+Git, and optionally writes the verified plaintext to `NEW_FILE` with mode
+`0600` (failing if `NEW_FILE` already exists). The output names the attestation
+and the reviewed commit the transcript belongs to, and says when it was reached
+through a parent of a merge: a merge is not itself what was reviewed, and its
+other parent is not covered by that transcript.
 
 ### Exit codes
 
@@ -367,7 +370,7 @@ Same file at `skills/git-signoff/verify_signoff.py` (vendored) and behind the
 composite action `jerrylin96/git-signoff/verify@verify-v1.8`.
 
 ```
-verify_signoff.py [--repo PATH] [--mode {head,history}] [--target REV] [--require N] [--scan-refs REF ...]
+verify_signoff.py [--repo PATH] [--mode {head,history}] [--target REV] [--require N] [--base REV] [--scan-refs REF ...]
 verify_signoff.py --audit [COMMIT] [--export PATH] [--repo PATH]
 verify_signoff.py --version
 ```
@@ -375,9 +378,10 @@ verify_signoff.py --version
 | Flag | Effect |
 |---|---|
 | `--repo PATH` | Repository to verify (default `.`). |
-| `--mode head` | PR gate (default): `--target` (default `HEAD`) must be a valid **empty** attestation commit attesting its parent's commit and tree; or be covered by a note on its commit or tree, a *sound* `[SIGNOFF *]` commit in its history or under `--scan-refs` (one parent, empty, parent is the declared reviewed commit; the declared tree anchors only when it is the parent's tree), or (for a 2-parent merge) a clean `merge-tree` whose PR head is attested. |
+| `--mode head` | PR gate (default): `--target` (default `HEAD`) must be a valid **empty** attestation commit attesting its parent's commit and tree; or be covered by a note on its commit or tree, a *sound* `[SIGNOFF *]` commit in its history or under `--scan-refs` (one parent, empty, parent is the declared reviewed commit; the declared tree anchors only when it is the parent's tree), or (for a 2-parent merge) a clean `merge-tree` each of whose parents is attested or already part of `--base`. |
 | `--mode history` | Badge check: `--target` (a ref) must reach at least `--require` (default 1) valid attestations — attestation commits reachable from the ref that corroborate their trailers (a rebased attestation commit does not), and notes on objects in that history (a reachable commit or the tree of one) whose trailers name that object as the reviewed commit or tree; a note on anything else is reported as skipped, a note that names another object (e.g. copied by `notes.rewriteRef` onto a rebased commit) as invalid — counted once per reviewed commit, a merged note included. |
 | `--scan-refs REF ...` | Head mode: also consider sound attestation commits reachable from these refs (patterns expand via `for-each-ref`); a tree match proves the same code state was attested, not that this PR, base, or interview was reviewed. The composite action passes the merged same-repository pull request's head for the target; the verifier trusts no ref it was not given. |
+| `--base REV` | Head mode: history that needs no attestation of its own, such as the pull request's target branch or the branch tip before a push. A merge parent that is `REV` or an ancestor of it is accounted for. Without `--base`, or when `REV` does not resolve or already contains the target, no parent is, and both parents of a merge must be attested. A commit does not record which parent was the protected branch, so the caller names it; the composite action reads it from the event (`base: auto`, see `verify/README.md`). |
 | `--audit [COMMIT]` | Re-hash the local transcript for the attestation covering `COMMIT` (default `HEAD`) against `Signoff-Transcript-Digest` over the first `Signoff-Transcript-Bytes` bytes. The transcript is resolved from the harness id and conversation id, or from `GIT_SIGNOFF_TRANSCRIPT_FILE`. |
 | `--export PATH` | With `--audit`: write the audited byte snapshot to `PATH`. |
 | `--version` | Prints the pin (`verify-v1.8`). |

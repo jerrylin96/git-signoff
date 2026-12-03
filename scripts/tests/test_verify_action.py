@@ -7,13 +7,18 @@ and a stand-in gh serving fixture pages."""
 
 import os
 import re
+import subprocess
 
+import pytest
+from _attest_loader import verify_signoff
 from action_harness import Fixture, pull_request, step_script
-from helpers import git
+from helpers import commit_file, git, init_repo
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 REPO = "org/project"
 STEP = "Resolve eligible pull-request heads"
+BASE_STEP = "Resolve trusted base"
+BEFORE = "1" * 40  # github.event.before on a push to an existing branch
 
 
 def _action():
@@ -159,3 +164,116 @@ def test_explicit_scan_refs_pass_through_and_none_disables(tmp_path):
 def test_degrades_without_gh():
     text = _action()
     assert "command -v gh" in text and "no pull-request heads scanned" in text
+
+
+# --- Trusted base (verify-v1.8): what a merge may bring in unattested ---
+
+
+def resolve_base(tmp_path, **env):
+    """Run the base step as the runner does. The defaults are a push to the
+    default branch of a repository without branch protection. Returns (base, log)."""
+    output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
+    full_env = {
+        "PATH": os.environ["PATH"],
+        "GITHUB_OUTPUT": str(output),
+        "MODE": "head",
+        "BASE_INPUT": "auto",
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_REF_TYPE": "branch",
+        "GITHUB_REF_NAME": "main",
+        "GITHUB_REF_PROTECTED": "false",
+        "GITHUB_BASE_REF": "",
+        "DEFAULT_BRANCH": "main",
+        "PUSH_BEFORE": BEFORE,
+        "MERGE_GROUP_BASE": "",
+        **env,
+    }
+    script = step_script("verify/action.yml", BASE_STEP)
+    proc = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=full_env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines() if "=" in line)
+    return outputs["base"], proc.stdout
+
+
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        # pull request: its target branch, as the runner fetched it
+        ({"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "main", "GITHUB_REF_NAME": "7/merge"}, "refs/remotes/origin/main"),
+        (
+            {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "release/1+hotfix", "GITHUB_REF_NAME": "7/merge"},
+            "refs/remotes/origin/release/1+hotfix",
+        ),
+        # merge queue: the commit the group was built on
+        ({"GITHUB_EVENT_NAME": "merge_group", "MERGE_GROUP_BASE": "2" * 40, "GITHUB_REF_NAME": "gh-readonly-queue/main/pr-7"}, "2" * 40),
+        # push to the default branch: what was there before the push
+        ({}, BEFORE),
+        # push to a protected branch that is not the default
+        ({"GITHUB_REF_NAME": "release/1", "GITHUB_REF_PROTECTED": "true"}, BEFORE),
+        # a branch that did not exist before the push has nothing to trust
+        ({"PUSH_BEFORE": "0" * 40}, ""),
+        ({"PUSH_BEFORE": ""}, ""),
+        # any other pushed branch: its previous tip is work in progress
+        ({"GITHUB_REF_NAME": "feature"}, "refs/remotes/origin/main"),
+        ({"GITHUB_REF_NAME": "feature", "DEFAULT_BRANCH": "trunk"}, "refs/remotes/origin/trunk"),
+        # a tag, and events that say nothing about what was there before
+        ({"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v1"}, ""),
+        ({"GITHUB_EVENT_NAME": "workflow_dispatch"}, ""),
+        ({"GITHUB_EVENT_NAME": "schedule"}, ""),
+        ({"GITHUB_EVENT_NAME": "pull_request_target", "GITHUB_BASE_REF": "main"}, ""),
+        # explicit input
+        ({"BASE_INPUT": "none"}, ""),
+        ({"BASE_INPUT": "HEAD^1", "GITHUB_EVENT_NAME": "schedule"}, "HEAD^1"),
+        (
+            {"BASE_INPUT": "refs/remotes/origin/develop", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "main"},
+            "refs/remotes/origin/develop",
+        ),
+        # history mode has no use for a base
+        ({"MODE": "history"}, ""),
+    ],
+)
+def test_trusted_base_for_each_event(tmp_path, env, expected):
+    base, _ = resolve_base(tmp_path, **env)
+    assert base == expected
+
+
+def test_base_step_logs_what_it_chose_and_why(tmp_path):
+    _, log = resolve_base(tmp_path, GITHUB_REF_NAME="feature")
+    assert "trusted base: refs/remotes/origin/main (the default branch; feature is neither it nor protected)" in log
+    _, log = resolve_base(tmp_path, GITHUB_EVENT_NAME="schedule")
+    assert "trusted base: none (none: both parents of a merge must be attested)" in log
+
+
+def test_base_reaches_the_verifier_through_env_never_spliced_into_the_script():
+    text = _action()
+    assert "BASE: ${{ steps.base.outputs.base }}" in text
+    assert '${BASE:+--base "$BASE"}' in text
+    step = step_script("verify/action.yml", BASE_STEP)
+    assert "${{" not in step, "event values reach the shell as environment variables, not as script text"
+
+
+def test_pull_request_base_fails_an_unreviewed_branch_updated_from_main(tmp_path, capsys):
+    """The step and the verifier together, on the checkout a runner has: a
+    clone, whose remote-tracking branches are origin's. The pull request's head
+    is GitHub's "Update branch" merge on a branch nobody attested."""
+    builder = init_repo(tmp_path / "builder")
+    commit_file(builder, "a.txt", "hello", "initial commit")
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    git(builder, "remote", "add", "origin", str(origin))
+    git(builder, "checkout", "-q", "-b", "feature")
+    unreviewed = commit_file(builder, "feature.txt", "unreviewed", "unreviewed work")
+    git(builder, "checkout", "-q", "main")
+    commit_file(builder, "main.txt", "moved", "main advances")
+    git(builder, "checkout", "-q", "feature")
+    git(builder, "merge", "-q", "--no-ff", "-m", "Merge branch 'main' into feature", "main")
+    head = git(builder, "rev-parse", "HEAD").stdout.strip()
+    git(builder, "push", "-q", "origin", "main", "feature")
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True)
+
+    base, _ = resolve_base(tmp_path, GITHUB_EVENT_NAME="pull_request", GITHUB_BASE_REF="main", GITHUB_REF_NAME="7/merge")
+    assert verify_signoff.main(["--repo", str(work), "--target", head, "--base", base]) == 1
+    out = capsys.readouterr().out
+    assert f"parent {unreviewed[:7]} is neither attested nor part of base refs/remotes/origin/main" in out

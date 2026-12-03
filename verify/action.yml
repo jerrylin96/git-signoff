@@ -10,7 +10,8 @@ inputs:
   mode:
     description: >-
       'head' (the target commit must be attested: an attestation at the tip,
-      an attested PR merge, or — for a squash or rebase merge — the reviewed
+      a clean merge whose parents are each attested or already part of the
+      base, or — for a squash or rebase merge — the reviewed
       tree via a note or via the merged pull request's head), 'history' (the
       ref's history must carry valid attestations), or 'auto' (head on every
       event since verify-v1.5; before, history on push).
@@ -32,6 +33,18 @@ inputs:
       refs/pull/N/head; 'none' scans
       nothing; any other value is passed through verbatim. Evidence from a
       fork is never fetched by 'auto'.
+    default: 'auto'
+  base:
+    description: >-
+      Head mode: history that needs no attestation of its own. A merge commit
+      passes when each parent is attested or already part of it. 'auto'
+      (default) uses the pull request's target branch on pull_request, the
+      merge group's base on merge_group, and on push the branch tip before the
+      push when the branch is the default branch or a protected one (any other
+      pushed branch is checked against the default branch, as a pull request
+      into it would be). 'none' trusts nothing, so both parents of a merge
+      must be attested; that is also what 'auto' means on every other event.
+      Any other value is passed to --base as a revision.
     default: 'auto'
 
 runs:
@@ -55,6 +68,69 @@ runs:
         fi
         echo "mode=$MODE" >> "$GITHUB_OUTPUT"
         echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+
+    - name: Resolve trusted base
+      id: base
+      shell: bash
+      env:
+        BASE_INPUT: ${{ inputs.base }}
+        MODE: ${{ steps.resolve.outputs.mode }}
+        PUSH_BEFORE: ${{ github.event.before }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+      run: |
+        # The base is the history a merge may bring in without an attestation
+        # (verify_signoff.py --base). Parent order cannot supply it: a
+        # pull-request merge records the branch second, "Update branch" and
+        # `git merge main` record it first. So the event says what was already
+        # there. Every value comes from GitHub's event, never from a file in
+        # the checkout, which on a pull request is the author's to edit.
+        #
+        # On push, the tip before the push is trusted only for the default
+        # branch or a protected one. The previous tip of any other branch is
+        # work in progress: trusting it would pass an unreviewed branch the
+        # moment its author merges the default branch into it.
+        BASE=""
+        WHY="none: both parents of a merge must be attested"
+        if [ "$MODE" = head ]; then
+          case "$BASE_INPUT" in
+            auto)
+              case "$GITHUB_EVENT_NAME" in
+                pull_request)
+                  BASE="refs/remotes/origin/$GITHUB_BASE_REF"
+                  WHY="the pull request's target branch"
+                  ;;
+                merge_group)
+                  BASE="$MERGE_GROUP_BASE"
+                  WHY="the merge group's base"
+                  ;;
+                push)
+                  if [ "$GITHUB_REF_TYPE" = branch ]; then
+                    if [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ] || [ "$GITHUB_REF_PROTECTED" = true ]; then
+                      case "$PUSH_BEFORE" in
+                        '' | 0000000000000000000000000000000000000000) ;;
+                        *)
+                          BASE="$PUSH_BEFORE"
+                          WHY="the tip of $GITHUB_REF_NAME before this push"
+                          ;;
+                      esac
+                    elif [ -n "$DEFAULT_BRANCH" ]; then
+                      BASE="refs/remotes/origin/$DEFAULT_BRANCH"
+                      WHY="the default branch; $GITHUB_REF_NAME is neither it nor protected"
+                    fi
+                  fi
+                  ;;
+              esac
+              ;;
+            none) ;;
+            *)
+              BASE="$BASE_INPUT"
+              WHY="the base input"
+              ;;
+          esac
+          echo "trusted base: ${BASE:-none} ($WHY)"
+        fi
+        echo "base=$BASE" >> "$GITHUB_OUTPUT"
 
     - name: Resolve eligible pull-request heads
       id: eligible
@@ -130,9 +206,10 @@ runs:
       env:
         MODE: ${{ steps.resolve.outputs.mode }}
         TARGET: ${{ steps.resolve.outputs.target }}
+        BASE: ${{ steps.base.outputs.base }}
         SCAN: ${{ steps.eligible.outputs.scan }}
       run: |
         # shellcheck disable=SC2086  # SCAN is a space-separated list of refs
         python3 "${GITHUB_ACTION_PATH}/../skills/git-signoff/verify_signoff.py" \
           --mode "$MODE" --target "$TARGET" --require '${{ inputs.require }}' \
-          ${SCAN:+--scan-refs $SCAN}
+          ${BASE:+--base "$BASE"} ${SCAN:+--scan-refs $SCAN}

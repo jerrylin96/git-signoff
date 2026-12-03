@@ -79,9 +79,22 @@ warning: verifier pin verify-v1.8 is behind verify-v1.9; see verify/README.md
 It never changes the verdict, is skipped silently when the network is
 unavailable, and can be turned off with `GIT_SIGNOFF_NO_UPDATE_CHECK=1`.
 
-> **Current pin: `@verify-v1.8`.** It enforces single-valued
-> `Signoff-Transcript-Escrow` locators and exposes clean two-parent PR merge
-> parent resolution (`clean_merge_pr_parent`) for transcript escrow recovery.
+> **Current pin: `@verify-v1.8`. If you pinned `@verify-v1.2` through
+> `@verify-v1.7`, move to it.** It closes a pull-request gate bypass in the
+> merge-commit rule those pins share. They judged only the second parent of a
+> merge and trusted the first by position, so merging the default branch into
+> a branch nobody reviewed (`git merge main`, or GitHub's *Update branch*,
+> both of which record the branch first) passed whenever the default branch's
+> tip was attested. Every parent of a merge must now be attested or already
+> part of a trusted base, which the action reads from the event (see *Trusted
+> base* below). Your workflow file needs no change for `pull_request`, `push`
+> and `merge_group`. Head mode on any other event, and a direct
+> `verify_signoff.py` run on a merge commit, now fail until you name the base
+> (`base` / `--base`).
+>
+> `verify-v1.8` also enforces single-valued `Signoff-Transcript-Escrow`
+> locators and exposes clean two-parent merge parent resolution
+> (`clean_merge_parents`) for transcript escrow recovery.
 > `init-v11` vendors the opt-in private Git transcript escrow pilot
 > (`escrow.py` and `ESCROW.md`). Earlier `@verify-v1.7` made recovery report a
 > missing `gh` CLI as incomplete when `pull-requests: auto`, and `init-v10`
@@ -140,7 +153,7 @@ unavailable, and can be turned off with `GIT_SIGNOFF_NO_UPDATE_CHECK=1`.
 
 | Event | Mode | Passes when |
 |---|---|---|
-| every event (default `mode: auto`, since `verify-v1.5`) | `head` | The target commit is (or carries) a valid attestation: an **empty** attestation commit attesting its own parent's commit and tree — the normal shape of a branch ending in `/git-signoff`; a non-empty attestation commit fails, so trailers cannot smuggle unreviewed changes — a note on the commit or its tree, a *sound* attestation commit in its history or under `scan-refs` whose earned anchor matches (see below), or (for a 2-parent PR merge commit) a clean 3-way merge (`git merge-tree --write-tree HEAD^1 HEAD^2`) where the merged PR branch head `HEAD^2` is validly attested. On `push`, the badge therefore means "the current tip of this branch is attested", not "this repository has used the tool". |
+| every event (default `mode: auto`, since `verify-v1.5`) | `head` | The target commit is (or carries) a valid attestation: an **empty** attestation commit attesting its own parent's commit and tree — the normal shape of a branch ending in `/git-signoff`; a non-empty attestation commit fails, so trailers cannot smuggle unreviewed changes — a note on the commit or its tree, a *sound* attestation commit in its history or under `scan-refs` whose earned anchor matches (see below), or (for a 2-parent merge commit) a clean 3-way merge (`git merge-tree --write-tree HEAD^1 HEAD^2`) each of whose parents is validly attested or already part of the trusted base (below). On `push`, the badge therefore means "the current tip of this branch is attested", not "this repository has used the tool". |
 | explicit `mode: history` | `history` | The ref's history carries at least `require` (default 1) valid attestations — attestation commits reachable from the ref that corroborate their trailers, and notes hanging on objects in that history (a reachable commit, or the tree of one) that attest that very object, as head mode requires. A note on an object outside the ref's history — a branch attested and then abandoned, a commit rebased away — is reported as skipped; a note whose trailers name another commit and tree — one `notes.rewriteRef` copied onto a rebased commit — is reported as invalid; neither counts (since `verify-v1.6`). |
 
 **Evidence, not trailers (`verify-v1.5`).** An attestation *commit* found by the
@@ -172,11 +185,36 @@ every page of the closed pull requests into the pushed branch, most recently
 updated first (since `verify-v1.6`; `verify-v1.5` read one page of 100 by
 creation date), so a delayed or re-run workflow finds the pull request too.
 
+**Trusted base (`verify-v1.8`).** A merge commit joins two histories, and
+only one of them is the change under review. The commit does not say which: a
+pull-request merge records the reviewed branch as its second parent, while
+GitHub's *Update branch* and `git merge main` record it as the first. So head
+mode takes the already-trusted side from its caller (`--base`) and requires
+every parent of a merge to be attested or already part of that base. With
+`base: auto` the action reads it from the event:
+
+| Event | Trusted base |
+|---|---|
+| `pull_request` | the pull request's target branch, as the checkout fetched it (`refs/remotes/origin/<branch>`) |
+| `merge_group` | the commit the merge group was built on |
+| `push` to the default branch or to a protected branch | the branch tip before the push |
+| `push` to any other branch | the default branch, as for a pull request into it; that branch's previous tip is work in progress |
+| anything else (`workflow_dispatch`, `schedule`, a tag push, a new branch) | none: both parents of a merge must be attested |
+
+A base that cannot vouch for anything is treated as none, and the failure line
+says why: it does not resolve in the checkout (use `fetch-depth: 0`), or it
+already contains the target (verifying a branch against its own tip would
+pass any merge). To verify merge commits on an event with no base, set `base`
+to a revision you trust, for example `HEAD^1` on a branch that only receives
+GitHub pull-request merges. Every verdict is relative to the base at the time
+of the run.
+
 ### Supported Merge Strategies
 
 `verify_signoff.py` supports standard Git / GitHub merge workflows:
 
-- **Standard PR Merge (2-parent merge commit)**: When merging via GitHub's "Create a merge commit" button (or `git merge --no-ff`), `mode: head` verifies that `HEAD^{tree}` cleanly matches `git merge-tree --write-tree HEAD^1 HEAD^2` and that `HEAD^2` was validly attested. Any manual conflict resolution or unreviewed changes introduced during merge cause verification to fail.
+- **Standard PR Merge (2-parent merge commit)**: When merging via GitHub's "Create a merge commit" button (or `git merge --no-ff`), `mode: head` verifies that `HEAD^{tree}` cleanly matches `git merge-tree --write-tree HEAD^1 HEAD^2`, that the merged branch `HEAD^2` was validly attested, and that `HEAD^1` is already part of the trusted base (the branch tip before the push). Any manual conflict resolution or unreviewed changes introduced during merge cause verification to fail.
+- **Update branch (the base merged into the pull request)**: The merge commit GitHub adds to a pull-request branch passes when the branch tip it was made from is attested and its other parent is already on the target branch. Signing off and then updating needs no new interview; updating a branch that was never attested does not make it pass.
 - **Fast-Forward Merge**: Preserves the attestation commit directly at the branch tip, passing `mode: head`.
 - **Squash Merge**: In `mode: head`, the squashed tip passes when its tree was attested — via the note on the reviewed **tree** (gsa-core §2.5) or, since `verify-v1.5`, via the merged pull request's head under `scan-refs` — which holds when the base branch has not advanced. If the base has advanced, the squashed tree combines base and branch changes (a new code state), requiring `/git-signoff` to be re-run on the updated branch before merge.
 - **Rebase Merge**: GitHub drops intentionally empty commits during rebase-and-merge, so the attestation commit itself does not land; the rebased tip passes `mode: head` only via the reviewed tree (note or `scan-refs`), which holds when the base has not advanced. Rebasing onto an advanced base rewrites the code state, requiring `/git-signoff` to be re-run on the rebased branch before merge.
@@ -190,6 +228,7 @@ Override with inputs:
           target: main       # commit (head) or ref (history)
           require: '1'       # history mode: minimum valid attestations
           scan-refs: auto    # head mode: auto | none | explicit refs (see above)
+          base: auto         # head mode: auto | none | a revision (see Trusted base)
 ```
 
 The verifier is a single stdlib-only Python file
@@ -199,7 +238,9 @@ folder, so every repository that vendored `/git-signoff` already has it at
 `.claude/skills/git-signoff/verify_signoff.py` (or `.agents/…`) for local
 `--mode head` and `--audit` runs; the composite action in this directory runs
 that same file. Copy it into any CI system; GitHub Actions is just the
-packaged path.
+packaged path. Outside the action, pass `--base` yourself wherever the target
+can be a merge commit: the pull request's target branch, or the branch tip
+before the push.
 
 Running it is non-destructive to your signoff notes: it fetches origin's
 notes into an isolated mirror (`refs/notes/signoff-verify`) and never writes

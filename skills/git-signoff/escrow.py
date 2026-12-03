@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -64,6 +64,7 @@ class Snapshot:
     reviewed: str
     digest: str
     count: int
+    merge: str | None = None  # the merge commit named as target, when the snapshot is one parent's
 
     def verify(self, data):
         if len(data) != self.count or "sha256:" + hashlib.sha256(data).hexdigest() != self.digest:
@@ -427,11 +428,21 @@ def resolve_snapshot(repo, verifier, target, writing):
                     if anchored and fields not in candidates:
                         candidates.append(fields)
         if not candidates:
-            parent, error = verifier.clean_merge_pr_parent(repo.path, sha, tree)
+            parents, error = verifier.clean_merge_parents(repo.path, sha, tree)
             if error:
                 raise EscrowError(error)
-            if parent:
-                return resolve_snapshot(repo, verifier, parent, writing=False)
+            if parents:
+                # A merge has no transcript of its own, and parent order does
+                # not say which side was reviewed (verify_signoff.clean_merge_parents).
+                # Follow a parent only when exactly one is an attestation
+                # commit; otherwise the caller names the attestation they mean.
+                attested = [p for p in parents if verifier.SUBJECT_RE.match(repo.out("log", "-1", "--format=%B", p))]
+                if len(attested) != 1:
+                    raise EscrowError(
+                        f"merge commit {sha[:7]} has {len(attested)} attestation-commit parents, not one; "
+                        "select the original attestation commit"
+                    )
+                return replace(resolve_snapshot(repo, verifier, attested[0], writing=False), merge=sha)
         if len(candidates) != 1:
             raise EscrowError("expected one intact escrow note; select the original attestation commit")
         trailers = candidates[0]
@@ -461,3 +472,9 @@ def run_cli(repo, verifier, args):
     else:
         recover(repo.path, args.escrow_config, snapshot, args.identity, args.output)
     print(f"{'Archived' if writing else 'Recovered and verified'} {snapshot.count} bytes, {snapshot.digest}")
+    if not writing:
+        # Say whose transcript this is: a merge target is not what was reviewed.
+        source = f"attestation {snapshot.attestation[:7]}, " if snapshot.attestation else ""
+        print(f"Transcript of {source}reviewed commit {snapshot.reviewed[:7]}")
+        if snapshot.merge:
+            print(f"Reached through one parent of merge commit {snapshot.merge[:7]}; the other parent is not covered by it")
