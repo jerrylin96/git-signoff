@@ -106,6 +106,12 @@ dates on `origin`.
   protect it.
 - **Changed** the verify action's last step to read `require` from the
   environment, like its other inputs, instead of from the script text.
+- **Fixed** the failure line for a merge commit where Git cannot compute the
+  merge at all. Git before 2.38 has no `merge-tree --write-tree` (stock Ubuntu
+  22.04 ships 2.34), and the verifier reported "failed clean 3-way merge
+  calculation" there, which reads as a conflict. It now says that the commit
+  could not be checked, quotes Git's error, and names the requirement. The
+  verdict is unchanged: fail.
 - **Changed** `verify_signoff.clean_merge_pr_parent` to `clean_merge_parents`,
   which returns both parents of a clean merge and ranks neither. Escrow
   recovery no longer picks a merge parent by position (it could hand back

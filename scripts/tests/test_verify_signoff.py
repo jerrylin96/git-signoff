@@ -527,6 +527,47 @@ def test_head_mode_fails_on_a_merge_that_committed_its_conflict_as_is(repo):
     ]
 
 
+def test_head_mode_says_what_it_needs_when_git_cannot_compute_the_merge(repo, tmp_path, monkeypatch):
+    """Stock Ubuntu 22.04 ships Git 2.34, whose merge-tree takes three trees and
+    knows no --write-tree. No merge commit can be checked there. The failure
+    has to say so: "failed clean 3-way merge" is what a conflict gets, and it
+    would send the reader looking for a conflict that is not there."""
+    before = git(repo, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "checkout", "-q", "-b", "feature")
+    commit_file(repo, "b.txt", "feature work", "add b.txt")
+    attest_head(repo)
+    pr_head = git(repo, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #1 from feature", "feature")
+    merge_commit = git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert verify_signoff.check_head(str(repo), "HEAD", base=before)[0]
+
+    bindir = tmp_path / "old_git_bin"
+    bindir.mkdir()
+    shim = bindir / "git"
+    real_git = subprocess.run(["sh", "-c", "command -v git"], capture_output=True, text=True).stdout.strip()
+    shim.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        '  *" merge-tree --write-tree "*) echo "fatal: unknown rev --write-tree" >&2; exit 128 ;;\n'
+        "esac\n"
+        f'exec "{real_git}" "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    refused = subprocess.run(["git", "merge-tree", "--write-tree", before, pr_head], cwd=repo, capture_output=True)
+    assert refused.returncode == 128, "the stand-in git is not the one being run"
+
+    ok, lines = verify_signoff.check_head(str(repo), "HEAD", base=before)
+    assert not ok
+    assert lines == [
+        f"FAIL: merge commit {merge_commit[:7]} could not be checked: git merge-tree --write-tree failed for "
+        f"{before[:7]} and {pr_head[:7]} (fatal: unknown rev --write-tree). It needs Git 2.38 or newer and the "
+        "full history of both parents."
+    ]
+
+
 def test_head_mode_fails_on_redundant_merge_where_pr_head_is_ancestor(repo):
     commit_file(repo, "b.txt", "b", "commit b")
     p1 = git(repo, "rev-parse", "HEAD").stdout.strip()

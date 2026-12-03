@@ -506,8 +506,15 @@ def clean_merge_parents(repo, commit, tree):
     if ancestry.returncode != 1:
         return None, f"{prefix} could not check ancestry of {first[:7]} and {second[:7]}"
     merged = git(repo, "merge-tree", "--write-tree", first, second, check=False)
-    if merged.returncode:
+    if merged.returncode == 1:  # git's exit status for a merge with conflicts
         return None, f"{prefix} failed clean 3-way merge calculation between {first[:7]} and {second[:7]}"
+    if merged.returncode:
+        # Not a verdict on the merge: git could not compute one. Git before
+        # 2.38 has no --write-tree (stock Ubuntu 22.04 ships 2.34), and a
+        # checkout without the parents' history has no merge base to start from.
+        why = (merged.stderr.strip().splitlines() or [f"exit status {merged.returncode}"])[0][:200]
+        return None, (f"{prefix} could not be checked: git merge-tree --write-tree failed for {first[:7]} and "
+                      f"{second[:7]} ({why}). It needs Git 2.38 or newer and the full history of both parents.")
     if merged.stdout.strip().splitlines()[:1] != [tree]:
         return None, (f"{prefix} tree does not match clean 3-way merge of parents {first[:7]} and {second[:7]} "
                       "(manual conflict resolution or unreviewed changes introduced in merge)")
