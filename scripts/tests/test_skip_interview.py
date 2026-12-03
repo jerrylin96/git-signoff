@@ -23,6 +23,7 @@ _SPEC.loader.exec_module(verify_signoff)
 
 SKIPPED = "INTERVIEW_SKIPPED_BY_HUMAN"
 INTERVIEWED = "VERIFIED_BY_HUMAN"
+INTERVIEWED_NO_DIGEST = "VERIFIED_BY_HUMAN_NO_TRANSCRIPT_DIGEST"
 DIGEST = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 NOTES = "--ref=refs/notes/signoff"
 
@@ -209,12 +210,17 @@ def test_head_mode_a_skip_note_covers_a_squash_merge_only_where_the_interview_is
 
 @pytest.mark.parametrize("skip_first", [True, False])
 @pytest.mark.parametrize("allow_skipped", [False, True])
-def test_head_mode_an_interview_in_a_note_wins_over_a_skip_record_beside_it(repo, tmp_path, skip_first, allow_skipped):
+@pytest.mark.parametrize("interviewed, digest", [(INTERVIEWED, DIGEST), (INTERVIEWED_NO_DIGEST, "unavailable")])
+def test_head_mode_an_interview_in_a_note_wins_over_a_skip_record_beside_it(
+    repo, tmp_path, skip_first, allow_skipped, interviewed, digest
+):
     """`git notes append` puts a second attestation of the same tree after the
-    first. Whichever came first, the interview is what is reported."""
+    first. Whichever came first, the interview is what is reported, and that
+    holds for an interview without a transcript digest too: it ranks below one
+    with a digest, never below a skip record."""
     reviewed, tree = sha(repo), tree_of(repo)
     squashed = _squashed(repo, tmp_path)
-    blocks = [record(reviewed, tree), record(reviewed, tree, INTERVIEWED)]
+    blocks = [record(reviewed, tree), record(reviewed, tree, interviewed, digest=digest)]
     first, second = blocks if skip_first else reversed(blocks)
     git(squashed, "notes", NOTES, "add", "-m", first, tree)
     git(squashed, "notes", NOTES, "append", "-m", second, tree)
@@ -222,7 +228,7 @@ def test_head_mode_an_interview_in_a_note_wins_over_a_skip_record_beside_it(repo
     ok, lines = verify_signoff.check_head(str(squashed), "HEAD", allow_skipped=allow_skipped)
     assert ok
     assert lines[0] == f"PASS: {sha(squashed)[:7]} attested via note on tree"
-    assert f"status={INTERVIEWED}" in lines[1]
+    assert f"status={interviewed}" in lines[1]
 
 
 def test_head_mode_a_skip_note_on_the_commit_does_not_hide_an_interview_note_on_its_tree(repo):
@@ -804,6 +810,37 @@ def test_a_reviewer_can_interview_a_branch_that_ends_in_a_skip_record(lab, tmp_p
     assert tip == data["attestation_sha"] and git(origin, "rev-parse", f"{tip}~1").stdout.strip() == skip
     git(author, "fetch", "-q", "origin")
     ok, lines = verify_signoff.check_head(str(author), "origin/feature")
+    assert ok, lines
+
+
+def test_a_skip_record_can_be_written_for_a_branch_from_another_checkout(lab, tmp_path, monkeypatch, capsys):
+    """Target mode (`/git-signoff --skip-interview <branch>`). The object is
+    built, self-checked and pushed under a lease, and nothing local moves. Its
+    self-check has to be the skip record's own: held to the interview standard
+    it would be rejected and nothing would be published."""
+    origin, author, reviewer = lab
+    reviewed = git(origin, "rev-parse", "refs/heads/feature").stdout.strip()
+    code, _, err = cli_json(monkeypatch, capsys, reviewer, "prepare", "--target", "feature", "--reference", "origin/dev")
+    assert code == 0, err
+    path = tmp_path / "reviewer.jsonl"
+    path.write_bytes(f"GSA-APPROVAL {reviewed} 2026-09-09T00:00:00Z\n".encode())
+    local_before = git(reviewer, "for-each-ref", "refs/heads").stdout, sha(reviewer)
+
+    code, data, err = cli_json(
+        monkeypatch, capsys, reviewer, "commit", "--skip-interview", "--email", "pi@example.com",
+        env={"GIT_SIGNOFF_TRANSCRIPT_FILE": str(path)},
+    )
+    assert code == 0, err
+    assert data["status"] == SKIPPED
+    tip = git(origin, "rev-parse", "refs/heads/feature").stdout.strip()
+    assert tip == data["attestation_sha"] and git(origin, "rev-parse", f"{tip}~1").stdout.strip() == reviewed
+    assert git(origin, "log", "-1", "--format=%s", tip).stdout.strip() == f"[SIGNOFF {reviewed[:7]}]: {SKIP_SUBJECT}"
+    assert (git(reviewer, "for-each-ref", "refs/heads").stdout, sha(reviewer)) == local_before
+
+    git(author, "fetch", "-q", "origin")
+    ok, lines = verify_signoff.check_head(str(author), "origin/feature")
+    assert not ok and "this check requires an interview" in lines[0]
+    ok, lines = verify_signoff.check_head(str(author), "origin/feature", allow_skipped=True)
     assert ok, lines
 
 
