@@ -18,8 +18,9 @@ Two modes:
            A 2-parent merge commit (a GitHub pull-request merge, "Update
            branch", git merge) passes when HEAD^{tree} is exactly
            git merge-tree's clean merge of HEAD^1 and HEAD^2 and each parent
-           is accounted for: attested in its own right, or already part of
-           --base (below).
+           is accounted for: attested in its own right, already part of
+           --base (below), or, for HEAD^1, an ancestor of HEAD^2 (the merge
+           is then HEAD^2's tree and adds nothing to it).
   history  Verify that a ref's history carries valid attestations — the
            repo-badge check. Passes when at least --require valid
            attestations (default 1) are found.
@@ -45,13 +46,15 @@ statements attached to the very object being verified.
   --base REV   head mode: history that needs no attestation of its own — the
            pull request's target branch, or the branch tip before a push
            (verify/action.yml reads it from the event). A merge parent that
-           is REV or an ancestor of it is accounted for; without --base no
-           parent is, so both must be attested. The caller names it because
-           a commit does not say which of its parents was the protected
-           branch: a pull-request merge records the reviewed branch second,
-           "Update branch" and `git merge main` record it first. Until
-           verify-v1.8 the first parent was trusted by position, so merging
-           the protected branch into unreviewed work passed the gate.
+           is REV or an ancestor of it is accounted for. Without --base no
+           parent is, and a merge passes only when both parents are
+           attested or it merged a branch that already contained the other
+           side. The caller names the base because a commit does not say
+           which of its parents was the protected branch: a pull-request
+           merge records the reviewed branch second, "Update branch" and
+           `git merge main` record it first. Until verify-v1.8 the first
+           parent was trusted by position, so merging the protected branch
+           into unreviewed work passed the gate.
 
 Exit 0 on pass, 1 on fail. No dependencies beyond Python 3.10+ and git;
 copy this file anywhere or run it via the companion composite action
@@ -390,9 +393,10 @@ def _note_parts(payload):
     return intact, None, rest
 
 
-def _anchoring_note_attestation(repo, commit, tree):
+def _anchoring_note_attestation(repo, commit, tree, by_tree=True):
     """(source, trailers) of a valid attestation in a note on `commit` or `tree`
-    that covers it, or None.
+    that covers it, or None. With `by_tree` off the attestation has to name
+    `commit`; naming its tree is not enough (see _check_head).
 
     Notes are evaluated block by block (git notes append concatenates
     attestations; a re-attestation without and then with a transcript is two
@@ -402,16 +406,17 @@ def _anchoring_note_attestation(repo, commit, tree):
     rules and only because the note is attached to the object being verified —
     membership in a merged blob never anchors any other object (§5.1).
     """
+    anchor_tree = tree if by_tree else None
     for note_target, how in ((commit, "note on commit"), (tree, "note on tree")):
         for payload in note_payloads(repo, note_target):
             intact, merged_blob, _ = _note_parts(payload)
-            valid = [t for t in (parse_trailers(b) for b in intact) if _anchors(t, commit, tree)]
+            valid = [t for t in (parse_trailers(b) for b in intact) if _anchors(t, commit, anchor_tree)]
             if valid:
                 valid.sort(key=lambda t: t.get("Signoff-Status", [""])[0] != "VERIFIED_BY_HUMAN")
                 return how, valid[0]
             if merged_blob is not None:
                 trailers = parse_trailers(merged_blob)
-                if _anchors(trailers, commit, tree):
+                if _anchors(trailers, commit, anchor_tree):
                     return f"{how} (cat_sort_uniq-merged)", trailers
     return None
 
@@ -450,6 +455,13 @@ def clean_merge_parents(repo, commit, tree):
     return (first, second), None
 
 
+def _is_ancestor(repo, commit, of):
+    """True when `commit` is `of` or an ancestor of it, False when it is not,
+    None when git could not tell (which callers treat as a failure)."""
+    ancestry = git(repo, "merge-base", "--is-ancestor", commit, of, check=False)
+    return {0: True, 1: False}.get(ancestry.returncode)
+
+
 class _HeadRun:
     """What one head-mode run carries from the target down into merge parents:
     the trusted base, and the verdict already reached for each commit.
@@ -478,10 +490,10 @@ class _HeadRun:
         # A base that already contains the target contains both sides of every
         # merge in it, so it can no longer say which side was new: verifying a
         # branch against its own tip would pass any merge with no attestation.
-        ancestry = git(repo, "merge-base", "--is-ancestor", target, sha, check=False).returncode
-        if ancestry == 0:
+        contained = _is_ancestor(repo, target, sha)
+        if contained:
             self.gap = f"--base {self.label} already contains {target[:7]}, so it cannot tell which side of a merge is new"
-        elif ancestry != 1:
+        elif contained is None:
             self.gap = f"git could not compare --base {self.label} with {target[:7]}"
         else:
             self.sha = sha
@@ -491,8 +503,7 @@ class _HeadRun:
         is not, None when git could not tell."""
         if self.sha is None:
             return False
-        ancestry = git(self.repo, "merge-base", "--is-ancestor", commit, self.sha, check=False)
-        return {0: True, 1: False}.get(ancestry.returncode)
+        return _is_ancestor(self.repo, commit, self.sha)
 
 
 def check_head(repo, target, scan_refs=(), base=None):
@@ -501,8 +512,9 @@ def check_head(repo, target, scan_refs=(), base=None):
     An attestation commit attests its parent; any commit may be covered by a
     note or by a sound attestation commit in its history. A 2-parent merge is
     covered when its tree is the clean merge of its parents and every parent is
-    accounted for: attested in its own right, or already part of `base`.
-    Without a `base` no parent is trusted by position, so both must be attested.
+    accounted for: attested in its own right, already part of `base`, or (the
+    first parent) an ancestor of the second, to which the merge then adds
+    nothing. No parent is trusted for its position.
 
     `scan_refs`: additional refs whose sound attestation commits may anchor the
     target by tree (verify-v1.5; see the module docstring for what that means).
@@ -518,6 +530,7 @@ def _check_merge(repo, commit, parents, scan_refs, run, depth):
     if depth > MAX_MERGE_DEPTH:
         return False, [f"FAIL: {prefix} is more than {MAX_MERGE_DEPTH} merges below the target; "
                        "attest the merged result itself (run /git-signoff on it) instead"]
+    first, second = parents
     accounted, detail = [], []
     for parent in parents:
         in_base = run.contains(parent)
@@ -526,6 +539,19 @@ def _check_merge(repo, commit, parents, scan_refs, run, depth):
         if in_base:
             accounted.append(f"{parent[:7]} (in base {run.label})")
             continue
+        if parent == first:
+            # `git merge --no-ff` onto a commit the merged branch already
+            # contains (a pull-request merge of an up-to-date branch is one):
+            # the merge is the second parent's tree and history plus this one
+            # commit, so whatever accounts for the second parent accounts for
+            # the first. The mirrored case never reaches here: a merge whose
+            # second parent is an ancestor of its first is refused as redundant.
+            behind = _is_ancestor(repo, first, second)
+            if behind is None:
+                return False, [f"FAIL: {prefix} could not check ancestry of {first[:7]} and {second[:7]}"]
+            if behind:
+                accounted.append(f"{first[:7]} (an ancestor of {second[:7]})")
+                continue
         if parent not in run.verdicts:
             run.verdicts[parent] = _check_head(repo, parent, scan_refs, run, depth + 1)
         ok, lines = run.verdicts[parent]
@@ -543,7 +569,16 @@ def _check_merge(repo, commit, parents, scan_refs, run, depth):
 
 
 def _check_head(repo, target, scan_refs, run, depth):
-    """check_head for one commit of a run; `depth` counts the merges above it."""
+    """check_head for one commit of a run; `depth` counts the merges above it.
+
+    The target itself may be covered by its reviewed tree alone: the tree is
+    the state that was reviewed, whichever commit holds it (a squash merge
+    holds it in a new one). A merge parent may not. What a merge produces
+    depends on its parents' histories, which decide the merge base; a tree
+    records no history, and a commit built by hand around a reviewed tree has
+    whatever history its author gave it. So below the target an attestation
+    counts only when it names the commit."""
+    as_parent = depth > 0
     commit = git(repo, "rev-parse", f"{target}^{{commit}}").stdout.strip()
     tree = git(repo, "rev-parse", f"{commit}^{{tree}}").stdout.strip()
     message = git(repo, "log", "-1", "--format=%B", commit).stdout
@@ -572,7 +607,7 @@ def _check_head(repo, target, scan_refs, run, depth):
             f"  {describe(trailers)}",
         ]
 
-    found = _anchoring_note_attestation(repo, commit, tree)
+    found = _anchoring_note_attestation(repo, commit, tree, by_tree=not as_parent)
     if found:
         source, trailers = found
         return True, [
@@ -588,17 +623,28 @@ def _check_head(repo, target, scan_refs, run, depth):
 
     # Log lookup (§5.1 steps 2–3): an attestation commit is evidence only when
     # its object corroborates its trailers — see commit_evidence.
+    tree_only = None
     for source, payload, sha in history_payloads(repo, commit) + scan_ref_payloads(repo, scan_refs):
         trailers = parse_trailers(payload)
         if validate_single(trailers):
             continue
         how = _earned_anchor(repo, sha, trailers, commit, tree)
-        if how:
+        if how == "reviewed tree" and as_parent:
+            tree_only = tree_only or source
+        elif how:
             return True, [
                 f"PASS: {commit[:7]} attested via {source} ({how})",
                 f"  {describe(trailers)}",
             ]
 
+    if as_parent and not tree_only:
+        tree_only = (_anchoring_note_attestation(repo, commit, tree) or (None,))[0]
+    if tree_only:
+        return False, [
+            f"FAIL: {commit[:7]} is covered only by its reviewed tree ({tree_only}); a merge parent must be "
+            "attested as a commit, because its history decides what the merge produces",
+            "  Run /git-signoff on this branch before merging.",
+        ]
     return False, [
         f"FAIL: no valid attestation covers commit {commit[:7]} (or tree {tree[:7]})",
         "  Run /git-signoff on this branch before merging.",
@@ -1068,8 +1114,8 @@ def main(argv=None):
         default=None,
         metavar="REV",
         help="head mode: history that needs no attestation of its own, such as the pull request's target branch or "
-        "the branch tip before a push. A merge commit passes when each parent is attested or already part of it; "
-        "without --base both parents must be attested",
+        "the branch tip before a push. A merge commit passes when each parent is attested, already part of it, or "
+        "(the first parent) an ancestor of the second",
     )
     p.add_argument("--version", action="version", version=f"verify_signoff.py {VERIFIER_PIN}")
     p.add_argument(

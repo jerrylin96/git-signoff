@@ -500,6 +500,33 @@ def test_head_mode_fails_on_dirty_conflict_resolved_merge(repo):
     assert f"FAIL: merge commit {merge_commit[:7]} tree does not match clean 3-way merge" in lines[0]
 
 
+def test_head_mode_fails_on_a_merge_that_committed_its_conflict_as_is(repo):
+    """git merge-tree names a tree even when the merge conflicts: the one with
+    the conflict markers written into the files. A commit carrying exactly that
+    tree would match it, so a merge that does not resolve cleanly fails on the
+    merge calculation's own verdict, before any tree is compared."""
+    git(repo, "checkout", "-q", "-b", "feature")
+    commit_file(repo, "a.txt", "feature's version", "feature edit")
+    attest_head(repo)
+    feature = git(repo, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "checkout", "-q", "main")
+    commit_file(repo, "a.txt", "main's version", "main edit")
+    main_tip = git(repo, "rev-parse", "HEAD").stdout.strip()
+    conflicted = git(repo, "merge-tree", "--write-tree", main_tip, feature, check=False)
+    assert conflicted.returncode == 1
+    marked_up_tree = conflicted.stdout.splitlines()[0]
+    merge_commit = git(
+        repo, "commit-tree", "-p", main_tip, "-p", feature, "-m", "merge, markers and all", marked_up_tree
+    ).stdout.strip()
+
+    ok, lines = verify_signoff.check_head(str(repo), merge_commit, base=main_tip)
+    assert not ok
+    assert lines == [
+        f"FAIL: merge commit {merge_commit[:7]} failed clean 3-way merge calculation "
+        f"between {main_tip[:7]} and {feature[:7]}"
+    ]
+
+
 def test_head_mode_fails_on_redundant_merge_where_pr_head_is_ancestor(repo):
     commit_file(repo, "b.txt", "b", "commit b")
     p1 = git(repo, "rev-parse", "HEAD").stdout.strip()
@@ -566,6 +593,13 @@ def _merge(repo, onto, other, message="merge"):
     return _sha(repo)
 
 
+def _advance_main(repo):
+    """One more commit on main, so a branch cut before it is no longer up to
+    date and main's tip is not an ancestor of that branch. Returns main's tip."""
+    git(repo, "checkout", "-q", "main")
+    return commit_file(repo, "main-moved.txt", "main moved on", "main advances")
+
+
 def test_head_mode_fails_when_the_protected_branch_is_merged_into_unreviewed_work(repo):
     """The bypass: [unreviewed tip, main tip]. main's tip is an attested
     pull-request merge, so judging only the second parent passed a branch that
@@ -613,6 +647,63 @@ def test_head_mode_passes_when_the_protected_branch_is_merged_into_attested_work
     )
 
 
+def test_head_mode_passes_a_merge_onto_an_ancestor_of_the_attested_branch(repo):
+    """`git merge --no-ff sub` on a branch that has not moved since `sub` was
+    cut: the first parent is an ancestor of the second, so the merge is the
+    second parent's tree and history plus one commit. The first parent needs
+    nothing of its own; whatever accounts for the second accounts for it."""
+    git(repo, "checkout", "-q", "-b", "feature")
+    in_progress = commit_file(repo, "w.txt", "work in progress", "work in progress, reviewed later with the rest")
+    _branch_with_work(repo, "sub", start="feature", attested=True)
+    attested = _sha(repo)
+    merged = _merge(repo, "feature", "sub")
+    assert git(repo, "log", "-1", "--format=%P", merged).stdout.split() == [in_progress, attested]
+    assert _sha(repo, f"{merged}^{{tree}}") == _sha(repo, f"{attested}^{{tree}}")
+
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="main")
+    assert ok, lines
+    assert lines[0] == (
+        f"PASS: merge commit {merged[:7]} is a clean merge of {in_progress[:7]} "
+        f"(an ancestor of {attested[:7]}) and {attested[:7]} (attested)"
+    )
+    ok, lines = verify_signoff.check_head(str(repo), merged)  # no base is needed to see it
+    assert ok, lines
+
+
+def test_head_mode_a_merge_onto_an_ancestor_still_needs_the_merged_branch_attested(repo):
+    git(repo, "checkout", "-q", "-b", "feature")
+    commit_file(repo, "w.txt", "work in progress", "work in progress")
+    unreviewed = _branch_with_work(repo, "sub", start="feature", attested=False)
+    merged = _merge(repo, "feature", "sub")
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="main")
+    assert not ok
+    assert lines[0] == f"FAIL: merge commit {merged[:7]} parent {unreviewed[:7]} is neither attested nor part of base main"
+
+
+def test_head_mode_a_pull_request_merge_of_an_up_to_date_branch_needs_no_base(repo):
+    """The pull-request merge of a branch that already contains the target
+    branch's tip (what "require branches to be up to date" guarantees) is the
+    same shape: main's tip is an ancestor of the attested head."""
+    before = _sha(repo, "main")
+    pr_head = _branch_with_work(repo, "feature", attested=True)
+    merged = _merge(repo, "main", "feature", message="Merge pull request #1")
+    ok, lines = verify_signoff.check_head(str(repo), merged)
+    assert ok, lines
+    assert lines[0] == (
+        f"PASS: merge commit {merged[:7]} is a clean merge of {before[:7]} "
+        f"(an ancestor of {pr_head[:7]}) and {pr_head[:7]} (attested)"
+    )
+    # ...while the mirrored merge, an unreviewed branch that pulled main in, has no such excuse
+    unreviewed = _branch_with_work(repo, "unreviewed", start=before, attested=False)
+    updated = _merge(repo, "unreviewed", "main", message="Merge branch 'main' into unreviewed")
+    ok, lines = verify_signoff.check_head(str(repo), updated)
+    assert not ok
+    assert lines[0] == (
+        f"FAIL: merge commit {updated[:7]} parent {unreviewed[:7]} is not attested, "
+        "and no trusted base was given (--base)"
+    )
+
+
 def test_head_mode_without_a_base_needs_both_parents_attested(repo):
     one = _branch_with_work(repo, "one", attested=True)
     two = _branch_with_work(repo, "two", attested=True)
@@ -621,8 +712,9 @@ def test_head_mode_without_a_base_needs_both_parents_attested(repo):
     assert ok, lines
     assert lines[0] == f"PASS: merge commit {merged[:7]} is a clean merge of {one[:7]} (attested) and {two[:7]} (attested)"
 
-    # A pull-request merge has one side nobody attested: the branch it landed on.
-    before = _sha(repo, "main")
+    # A pull-request merge has one side nobody attested: the branch it landed
+    # on, once that branch has commits the pull request does not contain.
+    before = _advance_main(repo)
     on_main = _merge(repo, "main", "one", "Merge pull request #1")
     ok, lines = verify_signoff.check_head(str(repo), on_main)
     assert not ok
@@ -642,8 +734,8 @@ def test_head_mode_ignores_a_base_that_already_contains_the_target(repo):
 
 
 def test_head_mode_treats_an_unresolvable_base_as_no_base(repo):
-    before = _sha(repo, "main")
     _branch_with_work(repo, "feature", attested=True)
+    before = _advance_main(repo)
     merged = _merge(repo, "main", "feature")
     ok, lines = verify_signoff.check_head(str(repo), merged, base="refs/remotes/origin/main")
     assert not ok
@@ -655,9 +747,9 @@ def test_head_mode_treats_an_unresolvable_base_as_no_base(repo):
 
 def test_head_mode_fails_when_git_cannot_decide_ancestry(repo, monkeypatch):
     """`git merge-base --is-ancestor` answers 0 or 1; anything else (a shallow
-    or damaged checkout) is no answer, and no answer is never "in the base"."""
-    before = _sha(repo, "main")
-    _branch_with_work(repo, "feature", attested=True)
+    or damaged checkout) is no answer, and no answer is never a pass."""
+    pr_head = _branch_with_work(repo, "feature", attested=True)
+    before = _advance_main(repo)
     merged = _merge(repo, "main", "feature")
     real = verify_signoff.git
 
@@ -680,6 +772,12 @@ def test_head_mode_fails_when_git_cannot_decide_ancestry(repo, monkeypatch):
     ok, lines = verify_signoff.check_head(str(repo), merged, base=before)
     assert not ok
     assert f"and git could not compare --base {before[:7]} with {merged[:7]}" in lines[0]
+
+    # ...whether the first parent is already contained in the second
+    monkeypatch.setattr(verify_signoff, "git", undecided((before, pr_head)))
+    ok, lines = verify_signoff.check_head(str(repo), merged)
+    assert not ok
+    assert lines == [f"FAIL: merge commit {merged[:7]} could not check ancestry of {before[:7]} and {pr_head[:7]}"]
 
 
 def test_head_mode_follows_update_branch_merges_below_the_target(repo):
@@ -728,6 +826,60 @@ def test_head_mode_push_of_several_attested_merges_passes(repo):
     assert ok, lines
 
 
+def _reviewed_tree_on(repo, reviewed, parent):
+    """A commit built by hand: `reviewed`'s tree on top of `parent` (`git commit-tree`)."""
+    return git(repo, "commit-tree", "-p", parent, "-m", "an old reviewed tree, put here by hand", f"{reviewed}^{{tree}}").stdout.strip()
+
+
+@pytest.mark.parametrize("evidence", ["an attestation commit in its history", "a note on the reviewed tree"])
+def test_head_mode_a_reviewed_tree_does_not_carry_a_merge_parent(repo, evidence):
+    """A reviewed tree says which state was reviewed, not how a commit holding
+    it merges: the merge base comes from the commit's history, and a commit
+    built by hand around the tree has whatever history its author gave it.
+    Here a tree reviewed before a fix is put on top of the fix and main is
+    merged in. The merge is clean and keeps all main has gained since, except
+    the fix, and nobody reviewed that."""
+    if evidence == "an attestation commit in its history":
+        _branch_with_work(repo, "feature", attested=True)
+        reviewed = _sha(repo, "feature~1")
+    else:
+        reviewed = _branch_with_work(repo, "feature", attested=False)
+        tree = _sha(repo, f"{reviewed}^{{tree}}")
+        git(repo, "notes", "--ref=refs/notes/signoff", "add", "-m", attestation_message(reviewed, tree), tree)
+    _merge(repo, "main", "feature", "Merge pull request #1")
+    the_fix = commit_file(repo, "a.txt", "hello, with the fix", "fix a.txt")
+    commit_file(repo, "later.txt", "later work", "main moves on")
+
+    stand_in = _reviewed_tree_on(repo, reviewed, the_fix)
+    ok, lines = verify_signoff.check_head(str(repo), stand_in, base="main")
+    assert ok, lines  # on its own it is the reviewed state, as a squash merge is
+    assert "reviewed tree" in lines[0] or "note on tree" in lines[0]
+
+    git(repo, "branch", "crafted", stand_in)
+    merged = _merge(repo, "crafted", "main", "Merge branch 'main' into crafted")
+    assert git(repo, "show", f"{merged}:a.txt").stdout == "hello"  # the fix is gone...
+    assert git(repo, "show", f"{merged}:later.txt").stdout == "later work"  # ...and only the fix
+
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="main")
+    assert not ok
+    assert lines[0] == f"FAIL: merge commit {merged[:7]} parent {stand_in[:7]} is neither attested nor part of base main"
+    assert lines[1].startswith(f"  FAIL: {stand_in[:7]} is covered only by its reviewed tree (")
+    assert "a merge parent must be attested as a commit" in lines[1]
+
+
+def test_head_mode_a_note_that_names_the_parent_commit_attests_it_wherever_it_hangs(repo):
+    """The note on the reviewed tree names the reviewed commit too. For that
+    commit it is an attestation of the commit, history and all."""
+    reviewed = _branch_with_work(repo, "feature", attested=False)
+    tree = _sha(repo, f"{reviewed}^{{tree}}")
+    git(repo, "notes", "--ref=refs/notes/signoff", "add", "-m", attestation_message(reviewed, tree), tree)
+    before = _advance_main(repo)
+    merged = _merge(repo, "main", "feature", "Merge pull request #1")
+    ok, lines = verify_signoff.check_head(str(repo), merged, base=before)
+    assert ok, lines
+    assert lines[1] == f"  PASS: {reviewed[:7]} attested via note on tree"
+
+
 def test_head_mode_stops_at_the_merge_depth_bound(repo, monkeypatch):
     _branch_with_work(repo, "feature", attested=True)
     for n in (1, 2, 3):
@@ -768,8 +920,8 @@ def test_head_mode_judges_a_shared_parent_once(repo, monkeypatch):
 
 
 def test_main_passes_base_to_head_mode(repo, capsys):
-    before = _sha(repo, "main")
     _branch_with_work(repo, "feature", attested=True)
+    before = _advance_main(repo)
     merged = _merge(repo, "main", "feature")
     assert verify_signoff.main(["--repo", str(repo), "--target", merged, "--base", before]) == 0
     assert "is a clean merge of" in capsys.readouterr().out
@@ -2028,3 +2180,38 @@ def test_scan_refs_apply_the_same_integrity_rules(repo):
     ok, _ = verify_signoff.check_head(str(repo), "HEAD", scan_refs=("refs/remotes/pull/9/head",))
     assert not ok
     assert a  # (unused sha kept for clarity of the setup)
+
+
+def test_scan_refs_attest_a_merge_parent_only_as_a_commit(repo):
+    """What --scan-refs offers the target it offers every merge parent that
+    has to be attested, with the one difference every merge parent meets: the
+    attestation has to name that commit. The tree it reviewed is not enough."""
+    start = _sha(repo, "main")
+    _branch_with_work(repo, "feature", attested=True)
+    reviewed = _sha(repo, "feature~1")
+    git(repo, "update-ref", "refs/remotes/pull/7/head", _sha(repo, "feature"))  # the attested pull-request head
+    scan = ("refs/remotes/pull/7/head",)
+    before = _advance_main(repo)  # main's tip when each merge below is made
+
+    # The reviewed commit is merged without the attestation commit on top of it.
+    git(repo, "branch", "landed", reviewed)
+    merged = _merge(repo, "main", "landed", "Merge pull request #7")
+    ok, lines = verify_signoff.check_head(str(repo), merged, base=before)
+    assert not ok
+    assert lines[1] == f"  FAIL: no valid attestation covers commit {reviewed[:7]} (or tree {_sha(repo, f'{reviewed}^{{tree}}')[:7]})"
+    ok, lines = verify_signoff.check_head(str(repo), merged, base=before, scan_refs=scan)
+    assert ok, lines
+    assert "refs/remotes/pull/7/head" in lines[1] and "(reviewed commit)" in lines[1]
+
+    # The same change committed again from the same start: the same tree in a
+    # new commit, which the scanned attestation does not name.
+    git(repo, "checkout", "-q", "-b", "again", start)
+    again = commit_file(repo, "feature.txt", "feature work", "the same work, committed again")
+    assert _sha(repo, "again^{tree}") == _sha(repo, f"{reviewed}^{{tree}}")
+    git(repo, "checkout", "-q", "-b", "main-again", before)
+    merged = _merge(repo, "main-again", "again", "Merge pull request #8")
+    ok, lines = verify_signoff.check_head(str(repo), merged, base=before, scan_refs=scan)
+    assert not ok
+    assert lines[0] == f"FAIL: merge commit {merged[:7]} parent {again[:7]} is neither attested nor part of base {before[:7]}"
+    assert lines[1].startswith(f"  FAIL: {again[:7]} is covered only by its reviewed tree (")
+    assert "refs/remotes/pull/7/head" in lines[1]

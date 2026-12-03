@@ -319,6 +319,21 @@ def test_resolve_merge_refuses_to_pick_a_parent_by_position(scratch_repo, tmp_pa
         escrow.resolve_snapshot(repo, verify_signoff, "HEAD", writing=False)
 
 
+def test_resolve_merge_says_why_a_changed_merge_is_not_followed(scratch_repo, tmp_path, monkeypatch):
+    """A merge that added something of its own is not a clean merge of its
+    parents; recovery gives that reason, not a request for an escrow note."""
+    escrow = attest.load_sibling("escrow.py")
+    _attest_branch(scratch_repo, tmp_path, monkeypatch)
+    git(scratch_repo, "checkout", "main")
+    commit_file(scratch_repo, "unrelated.txt", "main advanced", "advance main")
+    git(scratch_repo, "merge", "--no-ff", "--no-commit", "feature")
+    (scratch_repo / "added-in-merge.txt").write_text("nobody reviewed this")
+    git(scratch_repo, "add", "added-in-merge.txt")
+    git(scratch_repo, "commit", "-m", "Merge pull request #1, plus one file")
+    with pytest.raises(escrow.EscrowError, match="tree does not match clean 3-way merge"):
+        escrow.resolve_snapshot(attest.GitRepo(str(scratch_repo)), verify_signoff, "HEAD", writing=False)
+
+
 def test_recovery_says_whose_transcript_it_is(scratch_repo, archive, tmp_path, monkeypatch):
     settings, _, keys = archive
     prepare(scratch_repo, tmp_path, monkeypatch)

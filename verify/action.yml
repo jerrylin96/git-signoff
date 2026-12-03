@@ -38,14 +38,22 @@ inputs:
     description: >-
       Head mode: history that needs no attestation of its own. A merge commit
       passes when each parent is attested or already part of it. 'auto'
-      (default) uses the pull request's target branch on pull_request, the
-      merge group's base on merge_group, and on push the branch tip before the
-      push when the branch is the default branch or a protected one (any other
-      pushed branch is checked against the default branch, as a pull request
-      into it would be). 'none' trusts nothing, so both parents of a merge
-      must be attested; that is also what 'auto' means on every other event.
-      Any other value is passed to --base as a revision.
+      (default) reads it from the event: the pull request's target branch on
+      pull_request, the merge group's base on merge_group, the branch tip
+      before the push on push. Only a trusted branch (the default branch, or
+      one listed in trusted-branches) is used that way; a push to, or a pull
+      request into, any other branch is checked against the default branch.
+      'none' trusts nothing, which is also what 'auto' means on every other
+      event. Any other value is passed to --base as a revision.
     default: 'auto'
+  trusted-branches:
+    description: >-
+      Head mode, base 'auto': branches besides the default branch that only
+      change through this check, so that their history needs no attestation of
+      its own (separated by spaces or newlines; * matches any characters, as
+      in release/*). Name the branch pull requests merge into when it is not
+      the default branch.
+    default: ''
 
 runs:
   using: 'composite'
@@ -74,6 +82,7 @@ runs:
       shell: bash
       env:
         BASE_INPUT: ${{ inputs.base }}
+        TRUSTED_BRANCHES: ${{ inputs.trusted-branches }}
         MODE: ${{ steps.resolve.outputs.mode }}
         PUSH_BEFORE: ${{ github.event.before }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -83,13 +92,47 @@ runs:
         # (verify_signoff.py --base). Parent order cannot supply it: a
         # pull-request merge records the branch second, "Update branch" and
         # `git merge main` record it first. So the event says what was already
-        # there. Every value comes from GitHub's event, never from a file in
-        # the checkout, which on a pull request is the author's to edit.
+        # there, and only a trusted branch can be it: the default branch, or
+        # one the workflow lists in trusted-branches. Every other branch is
+        # work in progress. Trusting its tip would pass an unreviewed branch
+        # the moment its author merges the default branch into it, and a
+        # verdict relative to it would stay on the commit when the pull request
+        # is pointed at another branch (GitHub does not run the check again).
         #
-        # On push, the tip before the push is trusted only for the default
-        # branch or a protected one. The previous tip of any other branch is
-        # work in progress: trusting it would pass an unreviewed branch the
-        # moment its author merges the default branch into it.
+        # Whether GitHub protects a branch is not asked: GITHUB_REF_PROTECTED
+        # is true under any rule at all, such as an organization-wide one over
+        # every branch, and says nothing of a pull request's target.
+        set -f # trusted-branches holds patterns to match, never to expand into file names
+        trusted() {
+          local pattern
+          [ -n "$1" ] || return 1
+          [ "$1" = "$DEFAULT_BRANCH" ] && return 0
+          for pattern in $TRUSTED_BRANCHES; do
+            # shellcheck disable=SC2254  # each entry is a pattern
+            case "$1" in $pattern) return 0 ;; esac
+          done
+          return 1
+        }
+        # branch_tip BRANCH WHY: a branch becomes a commit through
+        # refs/remotes/origin, which is this repository's branch only while
+        # origin is this repository. A workflow that checks out a pull
+        # request's fork makes it the fork's branch, which the author controls.
+        branch_tip() {
+          local url repository
+          url=$(git config --get remote.origin.url 2>/dev/null || true)
+          url=$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')
+          url=${url%/}
+          url=${url%.git}
+          repository=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          [ -n "$1" ] && [ -n "$repository" ] || return 0
+          case "$url" in
+            */"$repository" | *:"$repository")
+              BASE="refs/remotes/origin/$1"
+              WHY="$2"
+              ;;
+            *) WHY="none: origin is not $GITHUB_REPOSITORY, so its branches are not this repository's" ;;
+          esac
+        }
         BASE=""
         WHY="none: both parents of a merge must be attested"
         if [ "$MODE" = head ]; then
@@ -97,8 +140,11 @@ runs:
             auto)
               case "$GITHUB_EVENT_NAME" in
                 pull_request)
-                  BASE="refs/remotes/origin/$GITHUB_BASE_REF"
-                  WHY="the pull request's target branch"
+                  if trusted "$GITHUB_BASE_REF"; then
+                    branch_tip "$GITHUB_BASE_REF" "the pull request's target branch"
+                  else
+                    branch_tip "$DEFAULT_BRANCH" "the default branch; the pull request's target $GITHUB_BASE_REF is not a trusted branch"
+                  fi
                   ;;
                 merge_group)
                   BASE="$MERGE_GROUP_BASE"
@@ -106,17 +152,17 @@ runs:
                   ;;
                 push)
                   if [ "$GITHUB_REF_TYPE" = branch ]; then
-                    if [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ] || [ "$GITHUB_REF_PROTECTED" = true ]; then
+                    if trusted "$GITHUB_REF_NAME"; then
+                      # A branch that did not exist before the push has no
+                      # earlier tip: GitHub sends all zeros.
                       case "$PUSH_BEFORE" in
-                        '' | 0000000000000000000000000000000000000000) ;;
-                        *)
+                        *[!0]*)
                           BASE="$PUSH_BEFORE"
                           WHY="the tip of $GITHUB_REF_NAME before this push"
                           ;;
                       esac
-                    elif [ -n "$DEFAULT_BRANCH" ]; then
-                      BASE="refs/remotes/origin/$DEFAULT_BRANCH"
-                      WHY="the default branch; $GITHUB_REF_NAME is neither it nor protected"
+                    else
+                      branch_tip "$DEFAULT_BRANCH" "the default branch; $GITHUB_REF_NAME is not a trusted branch"
                     fi
                   fi
                   ;;

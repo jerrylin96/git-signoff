@@ -102,6 +102,14 @@ jobs:
         with:
           fetch-depth: 0   # full history — attestations live in it
       - uses: jerrylin96/git-signoff/verify@verify-v1.8
+{verify_inputs}"""
+
+# Added to the verify step when pull requests merge into a branch that is not
+# the repository's default branch. The action takes the default branch's history
+# as needing no attestation of its own, and any other branch's only when the
+# workflow names it (verify/README.md, "Trusted base").
+VERIFY_TRUSTED_BRANCH_TEMPLATE = """        with:
+          trusted-branches: {branch}   # pull requests merge into {branch}
 """
 
 NOTES_WORKFLOW_TEMPLATE = """name: git-signoff notes
@@ -374,12 +382,19 @@ def ensure_no_symlink_in_path(repo_root: Path, target: Path) -> None:
         curr = curr.parent
 
 
-def scaffold_workflow(repo_root: Path, default_branch: str = "main") -> Path:
+def scaffold_workflow(repo_root: Path, default_branch: str = "main", repository_default: Optional[str] = None) -> Path:
+    """`default_branch` is the integration branch the workflow gates;
+    `repository_default` is the repository's own default branch when known."""
     wf_dir = repo_root / ".github" / "workflows"
     wf_file = wf_dir / "git-signoff.yml"
     ensure_no_symlink_in_path(repo_root, wf_file)
     wf_dir.mkdir(parents=True, exist_ok=True)
-    wf_file.write_text(WORKFLOW_TEMPLATE.format(default_branch=default_branch), encoding="utf-8")
+    verify_inputs = ""
+    if repository_default and repository_default != default_branch:
+        verify_inputs = VERIFY_TRUSTED_BRANCH_TEMPLATE.format(branch=default_branch)
+    wf_file.write_text(
+        WORKFLOW_TEMPLATE.format(default_branch=default_branch, verify_inputs=verify_inputs), encoding="utf-8"
+    )
     return wf_file
 
 
@@ -1325,6 +1340,7 @@ def run_init(
         )
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$", chosen_integration):
         raise RuntimeError(f"Invalid integration branch name: {chosen_integration!r}")
+    repository_default = ctx.default_branch
     ctx.default_branch = chosen_integration
 
     if ctx.is_unborn:
@@ -1467,7 +1483,7 @@ def run_init(
 
         # Step 4: Scaffold files
         scaffold_started = True
-        scaffold_workflow(root, default_branch=ctx.default_branch)
+        scaffold_workflow(root, default_branch=ctx.default_branch, repository_default=repository_default)
         scaffold_notes_workflow(root, default_branch=ctx.default_branch)
         scaffold_profile(root, profile_id=effective_profile)
         scaffold_config(root, integration_branch=ctx.default_branch)
