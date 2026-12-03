@@ -324,6 +324,17 @@ them, the commit and the tree, and says that nobody was interviewed
 - A value other than the two words fails the check (exit 2). An unset
   variable is not read as either.
 
+### Merge queues
+
+Use the queue's **merge commit** method. A merge group is then a 2-parent
+merge of the pull request's head onto the queue, and passes when that head is
+attested as a commit, like any pull-request merge; every pull request ahead in
+the queue is judged in the same run. The **squash** and **rebase** methods
+build single commits whose trees combine the pull request with everything
+ahead of it in the queue. No interview covered such a tree, so the group
+passes only when nothing is ahead of it in the queue, its branch was up to
+date, and the note on the reviewed tree has reached the repository.
+
 ### Supported Merge Strategies
 
 `verify_signoff.py` supports standard Git / GitHub merge workflows:
@@ -359,7 +370,10 @@ Override with inputs:
 
 The verifier is a single stdlib-only Python file
 ([`skills/git-signoff/verify_signoff.py`](../skills/git-signoff/verify_signoff.py))
-— no dependencies beyond git and Python 3.10+. It ships inside the skill
+— no dependencies beyond git and Python 3.10+. Checking a merge commit needs
+Git 2.38 or newer (`git merge-tree --write-tree`); GitHub's hosted runners
+have it, stock Ubuntu 22.04 (Git 2.34) does not, and the failure line says so
+there. It ships inside the skill
 folder, so every repository that vendored `/git-signoff` already has it at
 `.claude/skills/git-signoff/verify_signoff.py` (or `.agents/…`) for local
 `--mode head` and `--audit` runs; the composite action in this directory runs
@@ -440,6 +454,26 @@ optional` green means that a named human signed off on this code, by
 interview or by a recorded decision to skip it. The check's log and each
 attestation's `Signoff-Status` say which, and `--mode history` reports how
 many of each a branch carries.
+
+A pass is a statement about one commit and the evidence found for it. It does
+not establish:
+
+- **That a tree was reviewed against the history it now sits on.** An
+  attestation names a commit and a tree, not a base. A commit that restores a
+  tree attested earlier therefore passes, even when restoring it undoes work
+  that reached the branch since. Binding the evidence to a base is a change to
+  the protocol and is not in this version.
+- **That two separately attested histories were reviewed together.** A clean
+  merge of both passes without a review of the combination. Whether they work
+  together is a question for your tests.
+- **That a file merged the way Git merges by default.** The merge check asks
+  Git for its clean merge of the two parents, and Git reads `.gitattributes`
+  from the checkout for it: under `merge=union` two conflicting edits merge
+  "cleanly" into a file that keeps both. Review changes to `.gitattributes`
+  as code.
+- **Anything about a repository Git itself misreports.** Outside the action,
+  the verifier reads the local repository as Git presents it, replacement
+  refs (`git replace`) included. The action's fresh checkout has none.
 
 Two enforcement caveats. First, the check is advisory until you enforce
 it on your default branch via branch protection or by importing

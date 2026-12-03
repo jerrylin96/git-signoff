@@ -440,6 +440,10 @@ fetch is named so "attested but unreachable" is not mistaken for "never
 attested"), `2` for an argument the command line does not know, such as an
 `--interview` value other than the two words.
 
+Checking a merge commit needs Git 2.38 or newer (`git merge-tree
+--write-tree`). On an older Git the merge check fails with a line that says
+so; every other check works there.
+
 | Variable | Effect |
 |---|---|
 | `GIT_SIGNOFF_TRANSCRIPT_FILE` | `--audit` reads this file instead of the harness path. |

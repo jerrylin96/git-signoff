@@ -112,6 +112,13 @@ dates on `origin`.
   calculation" there, which reads as a conflict. It now says that the commit
   could not be checked, quotes Git's error, and names the requirement. The
   verdict is unchanged: fail.
+- **Documented** what a pass does not establish (`gsa-core.md` §5.3,
+  informative, and `verify/README.md`): an attestation names a commit and a
+  tree but no base, so a commit that restores an earlier attested tree
+  passes; a clean merge of two attested histories passes without a review of
+  the combination; Git reads `.gitattributes` from the checkout when it
+  computes a merge. Also new there: which merge-queue method the check
+  supports (merge commits), and the minimum Git version.
 - **Changed** `verify_signoff.clean_merge_pr_parent` to `clean_merge_parents`,
   which returns both parents of a clean merge and ranks neither. Escrow
   recovery no longer picks a merge parent by position (it could hand back
