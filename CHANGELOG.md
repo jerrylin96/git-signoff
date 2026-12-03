@@ -21,9 +21,9 @@ dates on `origin`.
   Evidence that only matches a parent's *tree* does not count for a merge
   parent: a merge depends on its parents' histories, and a commit built by
   hand around a reviewed tree has whatever history its author gave it. The
-  exception is a parent that follows its attestation commit in a straight
-  line with the reviewed tree. An attestation commit with more than one
-  parent is rejected. Pins `verify-v1.2` through `verify-v1.7` keep the old
+  exception is a parent with nothing but empty commits between its
+  attestation commit and it. An attestation commit with more than one parent
+  is rejected. Pins `verify-v1.2` through `verify-v1.7` keep the old
   rule; move to `verify-v1.8`.
 - **Added** the action inputs `base` and `trusted-branches`. `base: auto`
   (default) reads the trusted base from the event: the target branch as

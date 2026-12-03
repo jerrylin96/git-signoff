@@ -880,25 +880,55 @@ def test_head_mode_a_note_that_names_the_parent_commit_attests_it_wherever_it_ha
     assert lines[1] == f"  PASS: {reviewed[:7]} attested via note on tree"
 
 
-def test_head_mode_a_parent_that_follows_its_attestation_in_a_straight_line_still_counts(repo):
-    """Commits made after the attestation that leave the reviewed tree in place
-    (an empty commit to run CI again, a change and its revert) add no history
-    but themselves, so the commit merges exactly as the reviewed one would."""
+def test_head_mode_a_parent_that_follows_its_attestation_through_empty_commits_still_counts(repo):
+    """An empty commit made after the attestation (to run CI again) changes
+    nothing at any point, so the commit merges exactly as the reviewed one
+    would, wherever the merge base falls."""
     _branch_with_work(repo, "feature", attested=True)
     attestation = _sha(repo)
-    commit_file(repo, "oops.txt", "pushed after the sign-off", "one more change")
-    git(repo, "rm", "-q", "oops.txt")
-    git(repo, "commit", "-q", "-m", "take it back")
     git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
-    restored = _sha(repo)
-    assert _sha(repo, f"{restored}^{{tree}}") == _sha(repo, f"{attestation}^{{tree}}")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "and again")
+    rerun = _sha(repo)
     _advance_main(repo)
     updated = _merge(repo, "feature", "main", "Merge branch 'main' into feature")
 
     ok, lines = verify_signoff.check_head(str(repo), updated, base="main")
     assert ok, lines
     assert lines[1] == (
-        f"  PASS: {restored[:7]} attested via commit {attestation[:7]} (reviewed tree, no merge since the attestation)"
+        f"  PASS: {rerun[:7]} attested via commit {attestation[:7]} "
+        "(reviewed tree, only empty commits since the attestation)"
+    )
+
+
+def test_head_mode_a_revert_to_the_reviewed_tree_does_not_carry_a_merge_parent(repo):
+    """Single-parent commits since the attestation are not enough when one of
+    them changed something. The branch is attested, a fix is added on top and
+    attested again, and that lands on main. A revert of the fix, committed on
+    top of it, has the tree of the first attestation and a straight line back
+    to it. But main holds the fix too, so the merge base is the fix, and the
+    revert is all the branch brings to the merge: main loses the fix, which
+    nobody reviewed."""
+    _branch_with_work(repo, "feature", attested=True)
+    first_attestation = _sha(repo)
+    commit_file(repo, "a.txt", "hello, with the fix", "fix a.txt")
+    attest_head(repo)
+    _merge(repo, "main", "feature", "Merge pull request #1")
+    commit_file(repo, "later.txt", "later work", "main moves on")
+
+    git(repo, "checkout", "-q", "-b", "crafted", "feature")
+    git(repo, "revert", "--no-edit", "feature~1")
+    reverted = _sha(repo)
+    assert _sha(repo, f"{reverted}^{{tree}}") == _sha(repo, f"{first_attestation}^{{tree}}")
+    assert git(repo, "rev-list", "--count", "--merges", f"{first_attestation}..{reverted}").stdout.strip() == "0"
+    merged = _merge(repo, "crafted", "main", "Merge branch 'main' into crafted")
+    assert git(repo, "show", f"{merged}:a.txt").stdout == "hello"  # the fix is gone...
+    assert git(repo, "show", f"{merged}:later.txt").stdout == "later work"  # ...and only the fix
+
+    ok, lines = verify_signoff.check_head(str(repo), merged, base="main")
+    assert not ok
+    assert lines[0] == f"FAIL: merge commit {merged[:7]} parent {reverted[:7]} is neither attested nor part of base main"
+    assert lines[1].startswith(
+        f"  FAIL: {reverted[:7]} is covered only by its reviewed tree (commit {first_attestation[:7]})"
     )
 
 

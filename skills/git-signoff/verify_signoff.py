@@ -457,14 +457,23 @@ def clean_merge_parents(repo, commit, tree):
     return (first, second), None
 
 
-def _no_merge_since(repo, attestation, commit):
+def _only_empty_commits_since(repo, attestation, commit, tree):
     """True when `commit` descends from the attestation commit through
-    single-parent commits only. Its history is then the attested history plus
-    those commits: nothing was merged in that the attestation did not see."""
+    single-parent commits that all hold `tree`, the reviewed tree. No commit on
+    the way changed anything, so wherever a merge base falls, this side of a
+    merge brings what the reviewed commit brings, or nothing.
+
+    A straight line alone does not give that. A change followed by its revert
+    ends on the reviewed tree too, but when the other side of a merge holds the
+    change, the change is the merge base, and the revert, which nobody
+    reviewed, is everything this side brings."""
     if not _is_ancestor(repo, attestation, commit):
         return False
-    merges = git(repo, "rev-list", "--count", "--merges", f"{attestation}..{commit}", check=False)
-    return merges.returncode == 0 and merges.stdout.strip() == "0"
+    since = git(repo, "log", "--format=%T %P", f"{attestation}..{commit}", check=False)
+    if since.returncode != 0:
+        return False
+    rows = [row.split() for row in since.stdout.splitlines()]  # tree, then every parent
+    return all(len(row) == 2 and row[0] == tree for row in rows)
 
 
 def _is_ancestor(repo, commit, of):
@@ -597,8 +606,8 @@ def _check_head(repo, target, scan_refs, run, depth):
     depends on its parents' histories, which decide the merge base; a tree
     records no history, and a commit built by hand around a reviewed tree has
     whatever history its author gave it. So below the target an attestation
-    counts only when it names the commit, or when the commit follows the
-    attestation commit with the reviewed tree and no merge in between."""
+    counts only when it names the commit, or when nothing but empty commits
+    lies between the attestation commit and the commit."""
     as_parent = depth > 0
     commit = git(repo, "rev-parse", f"{target}^{{commit}}").stdout.strip()
     tree = git(repo, "rev-parse", f"{commit}^{{tree}}").stdout.strip()
@@ -656,10 +665,10 @@ def _check_head(repo, target, scan_refs, run, depth):
             continue
         how = _earned_anchor(repo, sha, trailers, commit, tree)
         if how == "reviewed tree" and as_parent:
-            if not _no_merge_since(repo, sha, commit):
+            if not _only_empty_commits_since(repo, sha, commit, tree):
                 tree_only = tree_only or source
                 continue
-            how = "reviewed tree, no merge since the attestation"
+            how = "reviewed tree, only empty commits since the attestation"
         if how:
             return True, [
                 f"PASS: {commit[:7]} attested via {source} ({how})",

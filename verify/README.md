@@ -101,8 +101,9 @@ unavailable, and can be turned off with `GIT_SIGNOFF_NO_UPDATE_CHECK=1`.
 >   parents are attested or it merged an up-to-date branch, until you name
 >   the base (`base` / `--base`).
 > - A merge parent that is covered only by its reviewed *tree* (a branch
->   squashed or rebased after its interview, then merged into a base that has
->   advanced) no longer passes: run `/git-signoff` on the updated branch.
+>   squashed, rebased, or changed and changed back after its interview, then
+>   merged into a base that has advanced) no longer passes: run `/git-signoff`
+>   on the updated branch.
 > - An attestation commit with a second parent is rejected.
 >
 > `verify-v1.8` also enforces single-valued `Signoff-Transcript-Escrow`
@@ -211,9 +212,9 @@ each of its parents is accounted for in one of these ways:
   nothing to its second parent (a pull-request merge of a branch that is up
   to date with its target).
 - It is **attested as a commit**: it is an attestation commit; a note, or an
-  attestation commit under `scan-refs`, names it as the reviewed commit; or it
-  follows its attestation commit in a straight line (no merge in between) and
-  still has the reviewed tree.
+  attestation commit under `scan-refs`, names it as the reviewed commit; or
+  nothing but empty commits lies between its attestation commit and it (an
+  empty commit pushed to run CI again).
 - It is itself a clean merge of parents accounted for in these ways, up to
   100 merges below the target.
 
