@@ -10,11 +10,17 @@ and recipients explicitly at signoff.
 Use a dedicated private Git repository, with permissions and backups independent
 of the code repository. The archive repository must use Git's default SHA-1
 object format (`--object-format=sha1` when `init.defaultObjectFormat` is set to
-`sha256`; SHA-256 archive repositories are rejected). The pilot checks
-registered worktrees, code remotes, effective push URLs, and common URL
-aliases. Confirm access permissions on the Git host. An existing SSH or HTTPS
-Git endpoint works, as does an absolute path to a separately protected bare
-repository. For a local pilot:
+`sha256`; SHA-256 archive repositories are rejected). The pilot refuses an
+archive that is the code repository: one of its registered worktrees, its Git
+directory, a code remote, or an address a push to the archive would be
+rewritten to. Remote addresses are compared by host and path, without regard
+to letter case, a trailing `.git`, doubled or dotted path segments, or a
+trailing dot on the host. A port sets two addresses apart only when both use
+the same protocol, since a server answers SSH and HTTPS on different ports. An
+archive whose address differs from a code remote only in those ways is
+refused, so give the archive a name of its own. Confirm access permissions on
+the Git host. An existing SSH or HTTPS Git endpoint works, as does an absolute
+path to a separately protected bare repository. For a local pilot:
 
 ```sh
 (umask 077 && git init --bare --object-format=sha1 "$HOME/private-transcripts.git")
@@ -56,7 +62,14 @@ archive. The repository address and recipients stay out of the code repository.
 
 A successful upload prints `escrow: archived`. A failed upload prints a warning
 and the attestation SHA. The locator identifies the intended destination even
-when publication fails. The JSON result records `escrow_stored`. Dry runs stay
+when publication fails. A configuration that cannot be read or is refused (a
+mistyped path, an unusable recipient key, an archive that is the code
+repository) is treated as no configuration: the signoff succeeds with a
+warning and records no locator. Once the configuration is fixed, `escrow-store`
+with that attestation commit archives the transcript under the attestation's
+own id. Recovery of such an archive starts from the attestation commit; a
+note alone does not lead to it. The JSON result records `escrow_stored`. Dry
+runs stay
 offline and publish nothing while warning about missing or invalid
 configuration, unusable recipient keys, missing `age`, `--no-push`, or an
 unavailable transcript. `--no-push` defers upload, and a signoff without

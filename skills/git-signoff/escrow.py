@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -72,7 +73,7 @@ class Snapshot:
 
 
 def _repository_id(location, source):
-    """Conservatively match common Git host aliases. Keep nondefault ports distinct."""
+    """Where a Git location points: a local path, or the host, protocol, port and path of a remote one."""
     if Path(location).is_absolute():
         return Path(location).resolve()
     if "://" not in location:
@@ -83,20 +84,50 @@ def _repository_id(location, source):
     url = urlsplit(location)
     if url.scheme == "file" and url.hostname in (None, "localhost"):
         return Path(unquote(url.path)).resolve()
-    default_port = {"ssh": 22, "https": 443, "http": 80, "git": 9418}.get(url.scheme)
-    port = None if url.port == default_port else url.port
-    return url.hostname, port, unquote(url.path).strip("/").removesuffix(".git")
+    port = url.port
+    if port is None:
+        port = {"ssh": 22, "https": 443, "http": 80, "git": 9418}.get(url.scheme)
+    # One repository has many spellings: a trailing dot on the host, a doubled or
+    # dotted path segment, a ".git" suffix, and on every common forge any letter case.
+    host = (url.hostname or "").removesuffix(".")
+    path = posixpath.normpath("/" + unquote(url.path)).strip("/").casefold().removesuffix(".git")
+    return host, url.scheme, port, path
+
+
+def _same_repository(one, other):
+    """Whether two locations may name one repository. Errs toward yes: a wrong yes
+    asks for another archive, a wrong no publishes transcripts beside the code."""
+    if isinstance(one, Path) or isinstance(other, Path):
+        return one == other
+    (host, protocol, port, path), (other_host, other_protocol, other_port, other_path) = one, other
+    if (host, path) != (other_host, other_path):
+        return False
+    # A server answers SSH and HTTPS on different ports, so a port tells two
+    # repositories apart only when both locations use the same protocol.
+    return protocol != other_protocol or port == other_port
+
+
+def _worktree_roots(source):
+    """The directory of every worktree registered with the code repository."""
+    command = ["git", "worktree", "list", "--porcelain"]
+    listing = _run([*command, "-z"], cwd=source, what="listing code worktrees", check=False)
+    if listing.returncode == 0:
+        fields = listing.stdout.split(b"\0")
+    else:
+        # Git before 2.36 has no -z. Its line form splits a path with a line break
+        # in it across two lines, so a line that is no known field is refused: the
+        # first half alone would name a directory that is not the worktree.
+        fields = _run(command, cwd=source, what="listing code worktrees").split(b"\n")
+        known = (b"worktree ", b"HEAD ", b"branch ", b"bare", b"detached", b"locked", b"prunable")
+        if any(field and not field.startswith(known) for field in fields):
+            raise EscrowError("could not read the list of code worktrees; a local archive needs Git 2.36 or newer here")
+    return [Path(os.fsdecode(field[9:])) for field in fields if field.startswith(b"worktree ")]
 
 
 def _check_separate_destination(destination, source):
     identity = _repository_id(destination, source)
     if isinstance(identity, Path):
-        listing = _run(
-            ["git", "worktree", "list", "--porcelain", "-z"],
-            cwd=source,
-            what="listing code worktrees",
-        )
-        roots = [Path(os.fsdecode(field[9:])) for field in listing.split(b"\0") if field.startswith(b"worktree ")]
+        roots = _worktree_roots(source)
         common = _run(
             ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
             cwd=source,
@@ -114,7 +145,7 @@ def _check_separate_destination(destination, source):
     if raw.returncode not in (0, 1):
         raise EscrowError("could not read configured code remotes")
     for record in raw.stdout.split(b"\0"):
-        if record and _repository_id(os.fsdecode(record.partition(b"\n")[2]), source) == identity:
+        if record and _same_repository(_repository_id(os.fsdecode(record.partition(b"\n")[2]), source), identity):
             raise EscrowError("choose a private repository separate from the code remote")
     remotes = _run(["git", "remote"], cwd=source, what="listing code remotes").decode().splitlines()
     for remote in remotes:
@@ -124,7 +155,7 @@ def _check_separate_destination(destination, source):
                 cwd=source,
                 what="reading code remote URLs",
             )
-            if any(_repository_id(url, source) == identity for url in os.fsdecode(urls).splitlines()):
+            if any(_same_repository(_repository_id(url, source), identity) for url in os.fsdecode(urls).splitlines()):
                 raise EscrowError("choose a private repository separate from the code remote")
 
 
@@ -288,7 +319,7 @@ def preview_warnings(source, config_path, *, has_transcript: bool, push: bool) -
     try:
         _, recipients = config(config_path, source, writing=True)
     except (ValueError, OSError) as exc:
-        warnings.append(f"Escrow configuration problem: {exc}")
+        warnings.append(f"Escrow configuration problem: {exc}. The attestation will record no escrow locator.")
     if not shutil.which("age"):
         warnings.append("Escrow unavailable: age is required on PATH to encrypt transcripts.")
     elif recipients:

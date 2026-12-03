@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 import stat
 import subprocess
@@ -162,6 +163,20 @@ def test_legacy_attestation_can_be_archived_later(scratch_repo, archive, tmp_pat
     recovery(scratch_repo, "HEAD", settings, keys["team"])
 
 
+def test_signoff_made_with_an_unusable_configuration_can_be_archived_once_it_is_fixed(
+    scratch_repo, archive, tmp_path, monkeypatch
+):
+    """The warning says to run escrow-store with the attestation. That has to work without a locator."""
+    settings, remote, keys = archive
+    transcript, snapshot = prepare(scratch_repo, tmp_path, monkeypatch)
+    result = commit(scratch_repo, "--escrow-config", tmp_path / "typo.json")
+    assert result["ok"] and "Signoff-Transcript-Escrow" not in result["message"]
+    sha = result["attestation_sha"]
+    cli(scratch_repo, "escrow-store", sha, "--escrow-config", settings, "--transcript", transcript)
+    assert git(remote, "for-each-ref", "--format=%(refname)").stdout.split() == ["refs/heads/gsa-escrow/" + sha]
+    assert hashlib.sha256(snapshot).hexdigest() in recovery(scratch_repo, sha, settings, keys["team"]).stdout
+
+
 def test_target_mode_escrows_remote_attestation(scratch_repo, archive, tmp_path, monkeypatch):
     settings, _, keys = archive
     code = tmp_path / "code.git"
@@ -198,6 +213,12 @@ def test_escrow_error_preserves_core_signoff(scratch_repo, tmp_path, monkeypatch
     result = commit(scratch_repo, "--escrow-config", tmp_path / "missing.json")
     assert result["ok"] and not result["escrow_stored"] and result["warnings"]
     assert result["attestation_sha"] == git(scratch_repo, "rev-parse", "HEAD").stdout.strip()
+    # A locator is a permanent record. None is written for an archive that was never configured.
+    written = git(scratch_repo, "log", "-1", "--format=%B", "HEAD").stdout
+    notes = [git(scratch_repo, "notes", "--ref=signoff", "show", obj).stdout for obj in ("HEAD^", "HEAD^^{tree}")]
+    assert not any("Signoff-Transcript-Escrow" in text for text in (result["message"], written, *notes))
+    told = [w for w in result["warnings"] if "missing.json" in w]
+    assert told and "no escrow locator" in told[0] and f"escrow-store {result['attestation_sha']}" in told[0]
     verifier = str(Path(SKILL_DIR) / "verify_signoff.py")
     checked = subprocess.run(
         [sys.executable, verifier, "--audit", "HEAD"], cwd=scratch_repo, capture_output=True, text=True
@@ -211,6 +232,7 @@ def test_rejects_shared_destination(scratch_repo, archive, tmp_path, monkeypatch
     prepare(scratch_repo, tmp_path, monkeypatch)
     result = commit(scratch_repo, "--escrow-config", settings)
     assert not result["escrow_stored"] and any("separate from the code remote" in w for w in result["warnings"])
+    assert "Signoff-Transcript-Escrow" not in result["message"]
     assert not git(remote, "for-each-ref", "--format=%(refname)", "refs/heads/gsa-escrow/").stdout
 
 
@@ -229,6 +251,20 @@ def test_rejects_shared_destination(scratch_repo, archive, tmp_path, monkeypatch
             "ssh://git@example.org/lab/archive.git",
             False,
         ),
+        # The same repository under another spelling. Forges compare paths
+        # without regard to letter case, and serve SSH beside HTTPS on a port of
+        # its own, so neither tells two repositories apart.
+        ("https://github.com/Lab/Code.git", "ssh://git@github.com/lab/code.git", True),
+        ("git@github.com:Lab/Code.git", "https://github.com/lab/code", True),
+        ("https://gitlab.example.org/lab/code.git", "ssh://git@gitlab.example.org:2222/lab/code.git", True),
+        ("http://example.org:8080/lab/code.git", "https://example.org/lab/code.git", True),
+        ("https://github.com./lab/code.git", "https://github.com/lab/code.git", True),
+        ("https://example.org/lab//code.git", "https://example.org/lab/./code.git", True),
+        ("https://example.org/lab/other/../code.git", "https://example.org/lab/code.git", True),
+        ("https://example.org/lab/code.GIT", "git+ssh://git@example.org/lab/code", True),
+        # Two ports of one protocol are two services, as before.
+        ("https://example.org:8443/lab/code.git", "https://example.org/lab/code.git", False),
+        ("https://example.org/lab/code.git", "https://example.com/lab/code.git", False),
     ],
 )
 def test_remote_destination_identity(scratch_repo, code_url, archive_url, collides):
@@ -258,10 +294,64 @@ def test_archive_outside_all_linked_worktrees(scratch_repo, tmp_path):
         escrow._check_separate_destination(str(tmp_path / "private.git"), caller)
 
 
+def _git_without_worktree_z(tmp_path, monkeypatch):
+    """Put a `git` first on PATH that rejects `worktree list -z`, as Git before 2.36 does."""
+    bindir = tmp_path / "old_git_bin"
+    bindir.mkdir()
+    shim = bindir / "git"
+    shim.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        '  *" worktree list --porcelain -z "*) echo "error: unknown switch \\`z\'" >&2; exit 129 ;;\n'
+        "esac\n"
+        f'exec "{shutil.which("git")}" "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    refused = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], capture_output=True)
+    assert refused.returncode == 129, "the stand-in git is not the one being run"
+
+
+def test_archive_outside_all_linked_worktrees_with_git_that_lacks_worktree_z(scratch_repo, tmp_path, monkeypatch):
+    """Stock Ubuntu 22.04 ships Git 2.34. The check must still see every worktree there."""
+    escrow = attest.load_sibling("escrow.py")
+    linked = tmp_path / "linked checkout"
+    git(scratch_repo, "worktree", "add", "--detach", str(linked))
+    _git_without_worktree_z(tmp_path, monkeypatch)
+    for caller, other in ((linked, scratch_repo), (scratch_repo, linked)):
+        with pytest.raises(escrow.EscrowError, match="outside all code worktrees"):
+            escrow._check_separate_destination(str(other / "private.git"), caller)
+        escrow._check_separate_destination(str(tmp_path / "private.git"), caller)
+
+
+def test_worktree_listing_that_cannot_be_read_line_by_line_is_refused(scratch_repo, tmp_path, monkeypatch):
+    """Without -z a path with a line break in it arrives as two lines. Reading only
+    the first would test the archive against a directory that is not the worktree."""
+    escrow = attest.load_sibling("escrow.py")
+    linked = tmp_path / "linked\ncheckout"
+    git(scratch_repo, "worktree", "add", "--detach", str(linked))
+    inside = str(linked / "private.git")
+    with pytest.raises(escrow.EscrowError, match="outside all code worktrees"):
+        escrow._check_separate_destination(inside, scratch_repo)
+    _git_without_worktree_z(tmp_path, monkeypatch)
+    with pytest.raises(escrow.EscrowError, match="Git 2.36 or newer"):
+        escrow._check_separate_destination(inside, scratch_repo)
+
+
+def _uncontacted_settings(tmp_path):
+    """A usable configuration for sign-offs made with --no-push: nothing is uploaded, and age is not needed."""
+    settings = tmp_path / "uncontacted-escrow.json"
+    archive_path = str(tmp_path / "never-created.git")
+    settings.write_text(json.dumps({"repository": archive_path, "recipients": [SYNTHETIC_RECIPIENT]}))
+    return settings
+
+
 def test_resolve_clean_merge_and_direct_note(scratch_repo, tmp_path, monkeypatch):
     escrow = attest.load_sibling("escrow.py")
     prepare(scratch_repo, tmp_path, monkeypatch)
-    feature = commit(scratch_repo, "--no-push", "--escrow-config", tmp_path / "unused.json")
+    feature = commit(scratch_repo, "--no-push", "--escrow-config", _uncontacted_settings(tmp_path))
+    assert "Signoff-Transcript-Escrow: refs/heads/gsa-escrow/" in feature["message"]
     git(scratch_repo, "checkout", "main")
     commit_file(scratch_repo, "unrelated.txt", "main advanced", "advance main")
     git(scratch_repo, "merge", "--no-ff", "feature", "-m", "merge reviewed PR")
@@ -272,13 +362,13 @@ def test_resolve_clean_merge_and_direct_note(scratch_repo, tmp_path, monkeypatch
         resolve(repo, verify_signoff, "HEAD", writing=True)
     # A later review of the merge itself takes precedence over the PR transcript.
     prepare(scratch_repo, tmp_path, monkeypatch, "--reference", "HEAD^")
-    merged = commit(scratch_repo, "--no-push", "--escrow-config", tmp_path / "unused.json")
+    merged = commit(scratch_repo, "--no-push", "--escrow-config", _uncontacted_settings(tmp_path))
     assert resolve(repo, verify_signoff, "HEAD^", writing=False).digest == merged["transcript_digest"]
 
 
 def _attest_branch(repo, tmp_path, monkeypatch):
     prepare(repo, tmp_path, monkeypatch)
-    return commit(repo, "--no-push", "--escrow-config", tmp_path / "unused.json")
+    return commit(repo, "--no-push", "--escrow-config", _uncontacted_settings(tmp_path))
 
 
 def test_resolve_merge_follows_its_one_attestation_parent_in_either_position(scratch_repo, tmp_path, monkeypatch):
@@ -362,6 +452,7 @@ def test_archive_push_rewrite_respects_code_destination(scratch_repo, archive, t
     prepare(scratch_repo, tmp_path, monkeypatch)
     result = commit(scratch_repo, "--escrow-config", settings)
     assert not result["escrow_stored"] and any("separate from the code remote" in w for w in result["warnings"])
+    assert "Signoff-Transcript-Escrow" not in result["message"]
     assert not git(code, "for-each-ref", "refs/heads/gsa-escrow/").stdout
 
 
@@ -551,6 +642,8 @@ def test_dry_run_warns_offline_without_blocking_signoff(scratch_repo, tmp_path, 
     assert missing_res["ok"] and "escrow_stored" not in missing_res
     assert any("missing.json" in w or "No such file" in w for w in missing_res["warnings"]), missing_res["warnings"]
     assert any("age" in w for w in missing_res["warnings"]), missing_res["warnings"]
+    assert "Signoff-Transcript-Escrow" not in missing_res["message"]
+    assert any("no escrow locator" in w for w in missing_res["warnings"]), missing_res["warnings"]
 
     # 2. Unusable recipient key surfaces on dry-run without needing age installed.
     bad_key_cfg = tmp_path / "bad-key.json"
@@ -564,7 +657,7 @@ def test_dry_run_warns_offline_without_blocking_signoff(scratch_repo, tmp_path, 
         encoding="utf-8",
     )
     bad_key_res = commit(scratch_repo, "--dry-run", "--escrow-config", bad_key_cfg)
-    assert bad_key_res["ok"]
+    assert bad_key_res["ok"] and "Signoff-Transcript-Escrow" not in bad_key_res["message"]
     assert any("recipient" in w for w in bad_key_res["warnings"]), bad_key_res["warnings"]
 
     # 3. Valid remote SSH config stays offline during dry-run (unreachable host is never contacted)

@@ -69,6 +69,10 @@ dates on `origin`.
   public-key fingerprints) to a dedicated SHA-1 archive repository under a
   repository-relative `Signoff-Transcript-Escrow: refs/heads/gsa-escrow/<32-hex>`
   locator. Ordinary signoff and CI remain independent of escrow availability.
+  The locator is written only for a configuration that can be read and is
+  accepted. With a mistyped path, an unusable recipient key or an archive
+  that is the code repository, the signoff succeeds without one and
+  `escrow-store` can archive the transcript later.
 - **Added** `attest.py escrow-store` and `attest.py escrow-recover` for
   post-commit retries, legacy digest-bearing attestations, and local decryption
   with byte-length and SHA-256 verification (including recovery across intact
@@ -80,7 +84,11 @@ dates on `origin`.
   URLs (including multiple `pushurl` values and `pushInsteadOf` rewrites),
   global `init.defaultObjectFormat = sha256`, and `push.gpgSign` (preserving
   explicit signing requirements when supported and reporting incompatibilities
-  clearly).
+  clearly). The archive is refused when its address is the code repository's
+  under another spelling: letter case, a `.git` suffix, doubled or dotted path
+  segments, a trailing dot on the host, or SSH and HTTPS on different ports.
+  The worktree check also runs on Git older than 2.36, which has no
+  `git worktree list -z`.
 - **Updated** `verify_signoff.py` to enforce single-valued
   `Signoff-Transcript-Escrow` trailers and `gsa-escrow.md` §3.2–§3.3 to match
   the pilot's manifest fingerprint encoding and repository-relative locators.

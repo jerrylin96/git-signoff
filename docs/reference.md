@@ -258,7 +258,7 @@ practice and can precede a fresh real interview.
 marker is not required because the dry run precedes approval). When
 `--escrow-config FILE` is also supplied, `--dry-run` previews the provisional
 `Signoff-Transcript-Escrow: refs/heads/gsa-escrow/<32-hex>` locator when
-transcript bytes exist and runs offline checks that warn about missing or
+transcript bytes exist and the configuration is usable, and runs offline checks that warn about missing or
 invalid escrow configuration, unusable `age` recipient keys, missing `age` on
 `PATH`, `--no-push`, or an unavailable transcript without contacting the
 remote or failing the preview.
@@ -291,7 +291,8 @@ branch is never pushed by the helper. A successful commit removes the preparatio
 record; a refusal keeps it, and the next `prepare` overwrites it.
 
 **Optional private Git escrow (`--escrow-config FILE`):** when transcript bytes
-are available, `commit` appends a single-valued repository-relative
+are available and the configuration can be read and is accepted, `commit`
+appends a single-valued repository-relative
 `Signoff-Transcript-Escrow: refs/heads/gsa-escrow/<32-hex>` trailer to the
 attestation payload and, after the signoff commit succeeds (and unless
 `--no-push` is set), encrypts the exact attested snapshot with `age` for the
@@ -301,6 +302,10 @@ dedicated SHA-1 archive repository (`--force-with-lease=<ref>:`). Any escrow
 failure leaves the signoff commit intact, sets `escrow_stored: false`, and
 appends a recovery/retry warning. When no transcript bytes were captured,
 escrow is skipped with `escrow_stored: false` and no escrow trailer is written.
+The same holds for a configuration that cannot be read or is refused (a
+mistyped path, an unusable recipient key, an archive that is the code
+repository): the signoff succeeds without a trailer, the warning names the
+problem, and `escrow-store` can archive the transcript once it is fixed.
 See [`ESCROW.md`](../skills/git-signoff/ESCROW.md).
 
 Output (`--json`: one object; otherwise labeled lines): `attestation_sha`,

@@ -1746,7 +1746,22 @@ def load_verifier():
     return load_sibling("verify_signoff.py")
 
 
-def _finish_escrow(result, opts, root, ref, reviewed, data):
+def _escrow_config_problem(root, config_path):
+    """Why this escrow configuration cannot be used, or None. Stays offline."""
+    try:
+        load_sibling("escrow.py").config(config_path, root, writing=True)
+    except (AttestError, ValueError, OSError) as exc:
+        return str(exc)
+    return None
+
+
+def _finish_escrow(result, opts, root, ref, reviewed, data, problem=None):
+    if problem:
+        result.warnings.append(
+            f"Escrow not attempted: {problem}. Signoff succeeded and records no escrow locator. Keep the transcript "
+            f"and, once the configuration is fixed, use escrow-store {result.attestation_sha} to archive it."
+        )
+        return result
     if ref is None:
         return result
     try:
@@ -1967,10 +1982,16 @@ def commit(root: str, opts: CommitOptions, env: Mapping[str, str] | None = None,
         conversation_id=conversation_id,
     )
 
-    escrow_ref = None
+    # The locator is a permanent record, written only for an archive that is
+    # configured (gsa-escrow §2.3-5). A configuration that cannot be read, or that
+    # is refused (it names the code repository, say), is none: the signoff goes
+    # ahead without a locator, and escrow-store can archive it later.
+    escrow_ref = escrow_problem = None
     if opts.escrow_config and data is not None:
-        escrow_ref = f"refs/heads/gsa-escrow/{uuid.uuid4().hex}"
-        message += f"\nSignoff-Transcript-Escrow: {escrow_ref}"
+        escrow_problem = _escrow_config_problem(root, opts.escrow_config)
+        if escrow_problem is None:
+            escrow_ref = f"refs/heads/gsa-escrow/{uuid.uuid4().hex}"
+            message += f"\nSignoff-Transcript-Escrow: {escrow_ref}"
 
     # Pre-commit structural self-check: a problem here is a bug in this helper.
     problems = verifier.validate_single(verifier.parse_trailers(message))
@@ -2014,7 +2035,7 @@ def commit(root: str, opts: CommitOptions, env: Mapping[str, str] | None = None,
         return result
     if state.target:
         result = _commit_target(root, repo, state, opts, message, signed, verifier, result)
-        return _finish_escrow(result, opts, root, escrow_ref, reviewed, data)
+        return _finish_escrow(result, opts, root, escrow_ref, reviewed, data, escrow_problem)
 
     # Re-check immediately before writing: HEAD recomputed, tree clean.
     if repo.out("rev-parse", "HEAD") != reviewed:
@@ -2073,7 +2094,7 @@ def commit(root: str, opts: CommitOptions, env: Mapping[str, str] | None = None,
     else:
         result.notes_push_reason = "skipped (--no-push)"
     clear_record(repo)  # the prepared state has been attested; the next interview starts from prepare
-    return _finish_escrow(result, opts, root, escrow_ref, reviewed, data)
+    return _finish_escrow(result, opts, root, escrow_ref, reviewed, data, escrow_problem)
 
 
 # --- CLI ---------------------------------------------------------------------
