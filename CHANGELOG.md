@@ -142,12 +142,21 @@ dates on `origin`.
   could not be checked, quotes Git's error, and names the requirement. The
   verdict is unchanged: fail.
 - **Documented** what a pass does not establish (`gsa-core.md` §5.3,
-  informative, and `verify/README.md`): an attestation names a commit and a
-  tree but no base, so a commit that restores an earlier attested tree
-  passes; a clean merge of two attested histories passes without a review of
-  the combination; Git reads `.gitattributes` from the checkout when it
-  computes a merge. Also new there: which merge-queue method the check
-  supports (merge commits), and the minimum Git version.
+  informative, and `verify/README.md`): an attestation records its base
+  (`Signoff-Base-SHA`) as context for a reader, but a commit is covered
+  through `Signoff-Reviewed-Commit-SHA` or an exact
+  `Signoff-Reviewed-Tree-SHA`, and a tree match is not bound to that base, so
+  a commit that restores an earlier attested tree passes; a clean merge of
+  two attested histories passes without a review of the combination; Git
+  reads `.gitattributes` from the checkout when it computes a merge. Also new
+  there: which merge-queue method the check supports (merge commits), and the
+  minimum Git version.
+- **Changed** what the site and `verify/README.md` say a green badge means.
+  It is evidence of a signoff record under the workflow's interview policy:
+  a completed comprehension interview by default, a completed interview or a
+  recorded skip under `interview: optional`, with a named human's declared
+  accountability either way. They no longer say that a green badge means a
+  named human understands the code.
 - **Changed** `verify_signoff.clean_merge_pr_parent` to `clean_merge_parents`,
   which returns both parents of a clean merge and ranks neither. Escrow
   recovery no longer picks a merge parent by position (it could hand back

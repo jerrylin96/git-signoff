@@ -450,26 +450,35 @@ The verifier recomputes the SHA-256 digest and confirms it matches the git attes
 
 ## What a green badge means — and doesn't
 
-Green means: a human answered a Socratic interview about this code in their
-own words, acknowledged its named trade-offs and risks, and accepted
-accountability — and the record of that survives in git, tamper-evident.
-It does **not** mean the code is correct; it means a named human
-understands it. That is exactly the claim, no more.
+Green means that the check found, for the commit it ran on, a signoff record
+that satisfies the workflow's [interview policy](#interview-policy):
 
-That is the claim under `interview: required`, the default. Under `interview:
-optional` green means that a named human signed off on this code, by
-interview or by a recorded decision to skip it. The check's log and each
-attestation's `Signoff-Status` say which, and `--mode history` reports how
-many of each a branch carries.
+- **`interview: required`, the default.** A record that a named human
+  completed the comprehension interview about this code: answered it in
+  their own words, acknowledged the trade-offs and risks it named, and
+  declared accountability.
+- **`interview: optional`.** Such a record, or a record that a named human
+  declared accountability and decided to skip the interview. The check's log
+  and each attestation's `Signoff-Status` say which, and `--mode history`
+  reports how many of each a branch carries.
+
+Either way the record survives in git, tamper-evident. It is evidence that
+the interview was completed, or that the skip was recorded, and of who took
+responsibility. It is not proof that this person understands the code, and
+it does **not** mean the code is correct.
 
 A pass is a statement about one commit and the evidence found for it. It does
 not establish:
 
 - **That a tree was reviewed against the history it now sits on.** An
-  attestation names a commit and a tree, not a base. A commit that restores a
-  tree attested earlier therefore passes, even when restoring it undoes work
-  that reached the branch since. Binding the evidence to a base is a change to
-  the protocol and is not in this version.
+  attestation does record the base its review started from
+  (`Signoff-Base-SHA`), as context for whoever reads it. The check binds
+  nothing to that base: a commit is covered by an attestation that names it
+  (`Signoff-Reviewed-Commit-SHA`) or that names exactly its tree
+  (`Signoff-Reviewed-Tree-SHA`). A commit that restores a tree attested
+  earlier therefore passes, even when restoring it undoes work that reached
+  the branch since. Binding a tree match to the recorded base would change
+  the verification rule and is not in this version.
 - **That two separately attested histories were reviewed together.** A clean
   merge of both passes without a review of the combination. Whether they work
   together is a question for your tests.

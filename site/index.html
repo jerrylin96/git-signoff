@@ -241,7 +241,7 @@
   ol.steps h3 { font-size: 1rem; font-weight: 650; margin-bottom: .3rem; }
   ol.steps p { font-size: .95rem; color: var(--ink-2); max-width: 58ch; }
   ol.steps pre.cmd { margin-top: .8rem; }
-  ol.steps code.inline, p code.inline, .note code.inline, td code.inline {
+  ol.steps code.inline, p code.inline, .note code.inline, td code.inline, .badge-note code.inline {
     font: .85em ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     background: var(--paper-2); border: 1px solid var(--line-soft);
     padding: .1em .38em; border-radius: 5px; overflow-wrap: anywhere;
@@ -256,7 +256,7 @@
   }
   .badge-visual .l { background: #3a3d41; color: #fff; padding: .42rem .55rem; }
   .badge-visual .r { background: #2ea44f; color: #fff; padding: .42rem .55rem; }
-  .badge-note { font-size: .9rem; color: var(--ink-2); }
+  .badge-note { font-size: .9rem; color: var(--ink-2); flex: 1 1 22rem; max-width: 62ch; }
 
   /* footer */
   footer.site { border-top: 1px solid var(--line); padding: 3.2rem 0 4rem; }
@@ -572,8 +572,14 @@ Signoff-Agent: … interview=standard/your-lab-id/sha256:5fd075753d5b</code></pr
         <span class="badge-visual" role="img" aria-label="Badge reading: signed off by humans, passing">
           <span class="l">signed off by humans</span><span class="r">passing</span>
         </span>
-        <span class="badge-note">Green means: a named human understood this
-        code and accepted accountability — no more, no less.</span>
+        <span class="badge-note">Green means the check found a signoff
+        record for this code. By default (<code class="inline">interview: required</code>)
+        that is a named human who completed the comprehension interview and
+        declared accountability. Where the workflow says
+        <code class="inline">interview: optional</code>, it can also be a named human
+        who declared accountability and recorded that they skipped the
+        interview. It is evidence of that record, not proof that the code is
+        understood or correct.</span>
       </div>
       <pre class="cmd"><code><span class="c"># .github/workflows/git-signoff.yml</span>
 name: signed off by humans

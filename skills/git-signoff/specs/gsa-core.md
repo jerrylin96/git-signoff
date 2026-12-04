@@ -221,5 +221,5 @@ Whether a skip record (§2.2) satisfies a check is the decision of whoever opera
 
 Two things a pass does not establish, with or without a merge commit:
 
-- that an attested tree was reviewed against the history it now sits on. An attestation names a commit and a tree, not a base. A commit that restores a tree attested earlier therefore verifies, even when restoring it undoes work that reached the branch since;
+- that an attested tree was reviewed against the history it now sits on. An attestation records the base its review started from (`Signoff-Base-SHA`, §2.3), as context for a reader. §5.1 does not use it: a commit is covered through `Signoff-Reviewed-Commit-SHA` or through an exact `Signoff-Reviewed-Tree-SHA`, and a tree match is not bound to the recorded base. A commit that restores a tree attested earlier therefore verifies, even when restoring it undoes work that reached the branch since;
 - that two separately attested histories were reviewed together. A clean merge of both is accepted without a review of the combination.
