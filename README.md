@@ -3,12 +3,13 @@
 [![signed off by humans](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml)
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.22683016-blue)](https://doi.org/10.5281/zenodo.22683016)
 
-**Verify that a human actually understands an AI-assisted diff before it merges.**
+**Put a human's understanding of an AI-assisted diff to the test before it merges.**
 
 Not `git commit --signoff` (the Developer Certificate of Origin trailer), and
 not an approval button: a sign-off button records that someone clicked, a GSA
-attestation records that someone understood — and it lives in your git
-history, not in a hosted dashboard.
+attestation records that someone was interviewed on the change and answered
+for it (or says plainly that they skipped the interview) — and it lives in
+your git history, not in a hosted dashboard.
 
 `/git-signoff` flips the usual review direction: instead of you interrogating the
 AI's code, the AI interviews **you** — then records the outcome as a
@@ -30,7 +31,7 @@ questions across four fixed axes:
 Vague answers don't pass. If you hand-wave, the agent pauses, explains the
 relevant mechanics, and re-probes with a concrete scenario. When you do pass,
 it writes an empty signed commit plus a mirrored git note
-(`refs/notes/signoff`) recording who understood what, when, and at exactly
+(`refs/notes/signoff`) recording who answered for what, when, and at exactly
 which state of the code — a record that survives squash merges and branch
 deletion. The goal is preventing *cognitive surrender*: rubber-stamping AI
 output nobody actually understands.
@@ -50,7 +51,7 @@ stability, statistical validity (leakage, multiple comparisons), uncertainty
 quantification, and reproducibility (seeds, environments, data provenance).
 And at the research frontier there is no oracle to check against —
 `/git-signoff` deliberately does not claim to verify that the science is *right*;
-it verifies that **you** know the assumptions, the validity regimes, and how
+it probes whether **you** know the assumptions, the validity regimes, and how
 you'd notice drift outside them. That is exactly the part a human must own.
 
 ## Quickstart: Set up any repo in 60 seconds
