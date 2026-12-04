@@ -301,7 +301,12 @@ them, the commit and the tree, and says that nobody was interviewed
   case fails closed: a note that Git merged line by line (`cat_sort_uniq`)
   out of a skip record and an interview cannot say which line belonged to
   which, and is read as a skip record only. The attestation commit that the
-  note mirrors still counts.
+  note mirrors still counts. `attest.py` keeps this from happening when an
+  interview follows a skip record that was already pushed: it merges the
+  remote's notes in before it appends its own (since `v0.6.0`), so the
+  interview is a block of its own under the skip record. Two signoffs of
+  the same commit written at the same moment from two clones can still be
+  merged this way.
 - **Only this input decides.** The `"interview"` key that `init.py` writes to
   `.git-signoff/config.json` is read by `attest.py`, which refuses to write a
   skip record where it says `required`. That is early word for the person

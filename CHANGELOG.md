@@ -95,6 +95,20 @@ dates on `origin`.
     a sound skip record, with a warning, and the attestation is written on
     top of it. `attest.py targets` lists such a branch where the config
     requires the interview.
+  - `attest.py commit` merges the remote's notes into the local ones before
+    it appends its own, where it used to do so only before the push
+    (`gsa-core.md` §2.5 item 2, a producer SHOULD). An interview recorded
+    from a clone that had not fetched the author's notes was a second note on
+    the tree the author's skip record already had one on, and the merge at
+    the push sorted the lines of the two together. A squash merge of that
+    branch then failed a check that requires the interview with `covered only
+    by a skip record (note on tree (cat_sort_uniq-merged))`, and `--audit`
+    found no attestation for it. The interview is now a block of its own
+    under the skip record, in HEAD mode and in target mode. With `--no-push`
+    and in a dry run no remote is contacted; a remote that cannot be reached
+    stops nothing; a rollback keeps what was merged in from the remote. Two
+    signoffs of one commit written at the same moment from two clones can
+    still be merged line by line.
   - `SKILL.md` Section 4 has the procedure and the rule that the agent never
     raises, suggests or infers a skip.
   - Four conformance vectors (17 in total): two skip records written by the

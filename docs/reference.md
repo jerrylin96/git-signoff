@@ -317,16 +317,22 @@ remote-tracking ref is refreshed. Output gains `target` and `branch_pushed`.
 
 **HEAD mode:**
 
-Otherwise: re-checks HEAD and the clean tree (exit 3), runs
+Otherwise: unless `--no-push`, fetches `origin`'s notes into
+`refs/notes/signoff-remote` and merges them into `refs/notes/signoff` with
+`cat_sort_uniq`, so that the notes written below are appended to what the
+remote already has (a remote without notes, or one that cannot be reached,
+stops nothing); re-checks HEAD and the clean tree (exit 3), runs
 `git commit --allow-empty [-S]` (`-S` when `user.signingkey` is set and
 `--no-sign` is absent; a failing commit → exit 6, nothing written), verifies
 the new commit's tree and parent (else removes it, exit 7), appends the
 message as a note on the reviewed commit and on its tree (failure → notes
 restored, commit removed, exit 6), runs `check_head` from the sibling
 verifier on HEAD (failure → notes restored, commit removed, exit 7), and
-unless `--no-push` fetches `origin`'s notes into `refs/notes/signoff-remote`,
-merges with `cat_sort_uniq`, and pushes `refs/notes/signoff`. A refused push
-is reported (`notes_pushed: false`, reason) and the exit is still 0. The
+unless `--no-push` fetches and merges `origin`'s notes once more and pushes
+`refs/notes/signoff`. A refused push is reported (`notes_pushed: false`,
+reason) and the exit is still 0. With `--no-push` no remote is contacted. A
+rollback restores the notes as they were after the first merge: what came
+from the remote stays, the rejected attestation goes. The
 branch is never pushed by the helper. A successful commit removes the preparation
 record; a refusal keeps it, and the next `prepare` overwrites it.
 

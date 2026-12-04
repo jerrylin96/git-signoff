@@ -1914,18 +1914,37 @@ def _rollback_error(code: int, message: str, failures: list[str]) -> AttestError
     )
 
 
+def merge_remote_notes(repo: GitRepo, remote: str = "origin") -> tuple[bool, str | None]:
+    """(merged, reason). Fetch the remote's notes into the tracking ref and
+    merge them into the local notes with cat_sort_uniq (§2.5). A remote that
+    has no notes yet, or cannot be reached, merges nothing and is no failure:
+    (False, None). A merge that fails is one, and `reason` says why.
+
+    commit calls this before it appends its notes, and push_notes again before
+    it pushes. The first call is what keeps an attestation readable: appended
+    to the note the remote already has on the same commit or tree, it is a
+    block of its own under the earlier one. Appended in a clone that has not
+    fetched that note, it is a second note on the same object, and the merge
+    at the push joins the two by sorting their lines together. No record can
+    be read out of that, and one that holds a skip record's status counts as a
+    skip record and nothing more (gsa-core §5.2)."""
+    fetch = repo.git("fetch", remote, f"+{NOTES_REF}:{NOTES_TRACKING_REF}", check=False)
+    if fetch.returncode != 0:
+        return False, None
+    merge = repo.git("notes", f"--ref={NOTES_REF}", "merge", "-s", "cat_sort_uniq", NOTES_TRACKING_REF, check=False)
+    if merge.returncode != 0:
+        err = merge.stderr.strip().splitlines()
+        return False, f"notes merge failed: {err[-1] if err else 'unknown error'}"
+    return True, None
+
+
 def push_notes(repo: GitRepo, remote: str = "origin") -> tuple[bool, bool, str | None]:
     """(pushed, merged_remote, reason). Fetch origin's notes into the tracking
     ref (tolerating a remote with no notes yet), merge with cat_sort_uniq, push.
     Refusals are reported, never raised: the attestation commit stands."""
-    fetch = repo.git("fetch", remote, f"+{NOTES_REF}:{NOTES_TRACKING_REF}", check=False)
-    merged = False
-    if fetch.returncode == 0:
-        merge = repo.git("notes", f"--ref={NOTES_REF}", "merge", "-s", "cat_sort_uniq", NOTES_TRACKING_REF, check=False)
-        if merge.returncode != 0:
-            err = merge.stderr.strip().splitlines()
-            return False, False, f"notes merge failed: {err[-1] if err else 'unknown error'}"
-        merged = True
+    merged, reason = merge_remote_notes(repo, remote)
+    if reason:
+        return False, False, reason
     push = repo.git("push", remote, NOTES_REF, check=False)
     if push.returncode != 0:
         err = push.stderr.strip().splitlines()
@@ -1960,7 +1979,11 @@ def _commit_target(root: str, repo: GitRepo, state: PrepareState, opts: CommitOp
     if not ok:
         raise AttestError(EXIT_SELFCHECK, "the verifier rejected the attestation object before anything was published: " + " ".join(lines))
 
-    # 3. notes: on the reviewed commit and its tree, which already exist on the remote
+    # 3. notes: on the reviewed commit and its tree, which already exist on the
+    #    remote. What the remote has on them is merged in first, so that this
+    #    attestation is appended to it (merge_remote_notes). A remote that
+    #    cannot be reached stops nothing here; the push below reports it.
+    merge_remote_notes(repo)
     for sha in (reviewed, tree):
         proc = repo.git("notes", f"--ref={NOTES_REF}", "append", "-m", message, sha, check=False)
         if proc.returncode != 0:
@@ -2141,6 +2164,16 @@ def commit(root: str, opts: CommitOptions, env: Mapping[str, str] | None = None,
     if state.target:
         result = _commit_target(root, repo, state, opts, message, signed, verifier, result)
         return _finish_escrow(result, opts, root, escrow_ref, reviewed, data, escrow_problem)
+
+    # Notes that will be pushed are appended to what the remote already has
+    # (merge_remote_notes), so the remote's are merged in before anything is
+    # written, and before the notes are recorded for a rollback: a rollback
+    # puts back what was merged in, never an older state that a later push
+    # would publish over the remote's. A remote that cannot be reached stops
+    # nothing here; push_notes reports it below. With --no-push no remote is
+    # contacted at all.
+    if opts.push:
+        merge_remote_notes(repo)
 
     # Re-check immediately before writing: HEAD recomputed, tree clean.
     if repo.out("rev-parse", "HEAD") != reviewed:

@@ -937,31 +937,39 @@ def test_prepare_still_refuses_a_skip_record_the_verifier_rejects(scratch_repo, 
     assert tree  # the reviewed tree is untouched; only the record is wrong
 
 
-@pytest.fixture
-def lab(tmp_path):
-    """origin (default dev), an author clone that pushed `feature`, and a
-    reviewer clone sitting on dev."""
+def _clone(tmp_path, origin, name, email):
+    git(tmp_path, "clone", "-q", str(origin), name)
+    for key, value in (("user.email", email), ("user.name", name), ("commit.gpgsign", "false")):
+        git(tmp_path / name, "config", key, value)
+    return tmp_path / name
+
+
+def _lab(tmp_path, default="dev"):
+    """origin (default branch `default`), an author clone that pushed
+    `feature`, and a reviewer clone sitting on the default branch."""
     origin = tmp_path / "origin.git"
     origin.mkdir()
-    git(origin, "init", "-q", "--bare", "-b", "dev")
-    author = init_repo(tmp_path / "author", branch="dev")
+    git(origin, "init", "-q", "--bare", "-b", default)
+    author = init_repo(tmp_path / "author", branch=default)
     commit_file(author, "base.txt", "base\n", "base commit")
     git(author, "remote", "add", "origin", str(origin))
-    git(author, "push", "-q", "-u", "origin", "dev")
+    git(author, "push", "-q", "-u", "origin", default)
     git(author, "checkout", "-q", "-b", "feature")
     commit_file(author, "feat.py", "x = 1\n", "feature work")
     git(author, "push", "-q", "-u", "origin", "feature")
-    reviewer = tmp_path / "reviewer"
-    git(tmp_path, "clone", "-q", str(origin), "reviewer")
-    for key, value in (("user.email", "pi@example.com"), ("user.name", "PI"), ("commit.gpgsign", "false")):
-        git(reviewer, "config", key, value)
-    git(reviewer, "remote", "set-head", "origin", "dev")
+    reviewer = _clone(tmp_path, origin, "reviewer", "pi@example.com")
+    git(reviewer, "remote", "set-head", "origin", default)
     return origin, author, reviewer
 
 
-def _author_skips(lab, tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def lab(tmp_path):
+    return _lab(tmp_path)
+
+
+def _author_skips(lab, tmp_path, monkeypatch, capsys, reference="dev"):
     origin, author, _ = lab
-    attest.prepare(str(author), "dev")
+    attest.prepare(str(author), reference)
     env, _ = transcript_for(tmp_path, author, name="author.jsonl")
     code, _, err = cli(monkeypatch, capsys, author, "commit", "--skip-interview", "--email", "a@example.com", env=env)
     assert code == 0, err
@@ -1037,3 +1045,81 @@ def test_targets_lists_a_skipped_branch_only_where_the_repository_requires_the_i
     assert code == 0, err
     assert [c["branch"] for c in data["candidates"]] == ["feature"] and data["skipped"]["attested"] == 0
     assert SKIP_SUBJECT in data["candidates"][0]["subject"]
+
+
+# --- a skip, then an interview from a clone that never saw the skip's notes ---------------
+
+
+def _intact_records(note):
+    """The attestation blocks of a note that are valid on their own, as trailers."""
+    blocks = [verify_signoff.parse_trailers(block) for block in verify_signoff.split_attestation_blocks(note)]
+    return [trailers for trailers in blocks if not verify_signoff.validate_single(trailers)]
+
+
+@pytest.mark.parametrize("reviewer_works", ["from-another-checkout", "on-the-branch"])
+def test_an_interview_that_follows_a_published_skip_record_survives_a_squash_merge(tmp_path, monkeypatch, capsys, reviewer_works):
+    """Three clones. The author skips the interview on `feature` and pushes. A
+    reviewer whose clone has none of the author's notes interviews the branch.
+    A third clone squash-merges it: no attestation commit can be reached from
+    the squash commit, so the note on its tree is all the gate has to go on.
+
+    The reviewer's note has to be appended to the note the author published.
+    Written in a clone that had not fetched it, the two notes on the tree are
+    joined at the push by cat_sort_uniq, which sorts their lines together. No
+    record can be read out of that, and a note that holds the skip status
+    counts as a skip record and nothing more."""
+    origin, author, reviewer = clones = _lab(tmp_path, default="main")
+    skip = _author_skips(clones, tmp_path, monkeypatch, capsys, reference="main")
+    tree = tree_of(author)
+    assert git(reviewer, "for-each-ref", "refs/notes").stdout == "", "the reviewer starts without anybody's notes"
+
+    held = tmp_path / "reviewer.jsonl"
+    held.write_bytes(b'{"role":"user","content":"the interview"}\n' + f"GSA-APPROVAL {skip} 2026-09-09T00:00:00Z\n".encode())
+    interview = ("commit", "--email", "pi@example.com", "--level", "skeptical")
+    env = {"GIT_SIGNOFF_TRANSCRIPT_FILE": str(held)}
+    if reviewer_works == "from-another-checkout":
+        code, data, err = cli_json(monkeypatch, capsys, reviewer, "prepare", "--target", "feature", "--reference", "origin/main")
+        assert code == 0 and data["reviewed_commit_sha"] == skip, err
+        code, data, err = cli_json(monkeypatch, capsys, reviewer, *interview, env=env)
+        assert code == 0, err
+    else:
+        git(reviewer, "fetch", "-q", "origin")
+        git(reviewer, "checkout", "-q", "feature")
+        code, data, err = cli_json(monkeypatch, capsys, reviewer, "prepare", "--reference", "origin/main")
+        assert code == 0 and data["reviewed_commit_sha"] == skip, err
+        code, data, err = cli_json(monkeypatch, capsys, reviewer, *interview, env=env)
+        assert code == 0, err
+        git(reviewer, "push", "-q", "origin", "feature")
+    assert data["status"] == INTERVIEWED and data["notes_pushed"] is True, data
+
+    # what the remote holds on the tree: the author's record, then the reviewer's, each whole
+    published = _intact_records(git(origin, "notes", NOTES, "show", tree).stdout)
+    assert [(r["Signoff-Status"], r["Signoff-Verified-By"]) for r in published] == [
+        ([SKIPPED], ["a@example.com"]),
+        ([INTERVIEWED], ["pi@example.com"]),
+    ]
+
+    third = _clone(tmp_path, origin, "third", "maintainer@example.com")
+    git(third, "merge", "-q", "--squash", "origin/feature")
+    git(third, "commit", "-q", "-m", "feature work (squashed)")
+    assert tree_of(third) == tree
+    assert "[SIGNOFF" not in git(third, "log", "--format=%s").stdout, "no attestation commit is reachable from the squash commit"
+    ok, lines = verify_signoff.check_head(str(third), "HEAD")
+    assert not ok, "without the notes nothing covers the squash commit"
+
+    git(third, "fetch", "-q", "origin", "refs/notes/signoff:refs/notes/signoff")
+    ok, lines = verify_signoff.check_head(str(third), "HEAD")  # the default: an interview is required, no refs scanned
+    assert ok, lines
+    assert "skipped" not in text_of(lines)
+
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(held))
+    ok, lines = verify_signoff.check_audit(str(third), "HEAD")
+    assert ok, lines
+    assert lines[0].startswith("✅ VALID MATCH")
+    assert lines[1:3] == [f"  Reviewed commit: {skip}", f"  Found in: note on tree {tree[:7]}"]  # the interview attests the skip record
+    assert f"  Bytes verified: {held.stat().st_size}" in lines
+    assert not any("no interview was held" in line for line in lines)
+    # ... and the author's transcript, which is the skip record's, is not the one this audit is about
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(tmp_path / "author.jsonl"))
+    ok, lines = verify_signoff.check_audit(str(third), "HEAD")
+    assert not ok and lines[0].startswith("❌ MISMATCH") and f"  Reviewed commit: {skip}" in lines

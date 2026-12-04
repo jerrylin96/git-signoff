@@ -223,15 +223,20 @@ Web-specific caveats:
   to the git-log lookup (GSA §5.1), and this repository's notes-recovery
   workflow rebuilds the ref on merge. Recover the notes mirror by hand from
   any unrestricted clone if needed — the note body is byte-identical to the
-  attestation commit message:
+  attestation commit message. Fetch and merge the remote's notes first, so
+  that the body is appended to what the remote already has on that commit
+  and tree (appended in a clone without them, the two notes are later merged
+  line by line and no attestation can be read out of the result):
   ```bash
+  git fetch origin +refs/notes/signoff:refs/notes/signoff-remote &&
+      git notes --ref=signoff merge -s cat_sort_uniq refs/notes/signoff-remote
   NOTE_BODY=$(git log -1 --format=%B <attestation-sha>)
   git notes --ref=signoff append -m "$NOTE_BODY" <reviewed-commit-sha>
   git notes --ref=signoff append -m "$NOTE_BODY" <reviewed-tree-sha>
-  git fetch origin +refs/notes/signoff:refs/notes/signoff-remote &&
-      git notes --ref=signoff merge -s cat_sort_uniq refs/notes/signoff-remote
   git push origin refs/notes/signoff
   ```
+  If the push is rejected because the remote's notes moved meanwhile, run
+  the fetch and the merge again and push.
 
 ### Verified-By resolution (all harnesses)
 
