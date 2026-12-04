@@ -35,6 +35,14 @@ def test_citation_version_matches_pyproject():
     assert _cff_field("version") == _pyproject_version()
 
 
+def test_helper_version_matches_pyproject():
+    """`attest.py --version` is what a user can ask the vendored folder, and
+    that folder is copied without pyproject.toml. The two are bumped together."""
+    match = re.search(r'^VERSION = "([^"]+)"$', _read("skills/git-signoff/attest.py"), re.M)
+    assert match, "attest.py has no VERSION"
+    assert match.group(1) == _pyproject_version()
+
+
 def test_citation_date_released_is_a_calendar_date():
     datetime.date.fromisoformat(_cff_field("date-released"))
 
@@ -55,6 +63,13 @@ def test_changelog_top_heading_is_unreleased_or_current_version():
 
 def test_readme_citation_names_current_version():
     assert f"(v{_pyproject_version()})" in _read("README.md")
+
+
+def test_readme_status_names_current_version():
+    """The status paragraph says which release it describes."""
+    status = re.search(r"^## Status & roadmap\n\n\*\*v([0-9.]+)\*\* ships", _read("README.md"), re.M)
+    assert status, "README.md's status paragraph no longer starts with the version it describes"
+    assert status.group(1) == _pyproject_version()
 
 
 def test_readme_carries_the_citation_doi():

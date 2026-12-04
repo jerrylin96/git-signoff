@@ -381,13 +381,17 @@ every surface; [docs/roadmap.md#phase-4-amendment-2026-08-30](docs/roadmap.md#ph
 
 ## Status & roadmap
 
-**v0.5.0** ships the researcher-facing feature set described above —
+**v0.6.0** ships the researcher-facing feature set described above —
 repo-local profiles, the default-on science guard, and profile provenance
 digests — plus the deterministic producer `attest.py` with approval-marker
 binding, on a single distribution channel (the vendored skill folder),
 verified end-to-end by scripted mechanics checks plus live interview runs:
 this repository signs off its own branches, and the resulting attestations
 are in its history (`git log --grep='SIGNOFF'`).
+Since v0.5.0 it adds signing off a branch from any checkout
+(`/git-signoff <branch>`), the explain and practice modes, the recorded
+option to skip the interview, and a stricter rule for merge commits in the
+verifier; [CHANGELOG.md](CHANGELOG.md) has the full list.
 Phase 5 (tracked in [docs/roadmap.md](docs/roadmap.md))
 adds the production surface: a [project website](https://jerrylin96.github.io/git-signoff/),
 the [signed-off-by-humans badge + CI verifier](verify/README.md),
@@ -422,7 +426,7 @@ metadata (GitHub's "Cite this repository" button reads it), and
 initializer pins and the specification version it ships.
 
 ```text
-Lin, J. (2026). git-signoff: Git Signoff Attestation (GSA) (v0.5.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.22683016
+Lin, J. (2026). git-signoff: Git Signoff Attestation (GSA) (v0.6.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.22683016
 ```
 
 ## License

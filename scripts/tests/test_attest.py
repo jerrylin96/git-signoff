@@ -1325,7 +1325,7 @@ def test_version_flag(capsys):
     with pytest.raises(SystemExit) as exc:
         attest.main(["--version"])
     assert exc.value.code == 0
-    assert "attest.py 0.5.0" in capsys.readouterr().out
+    assert "attest.py 0.6.0" in capsys.readouterr().out
 
 
 def test_no_subcommand_is_usage_error(capsys):

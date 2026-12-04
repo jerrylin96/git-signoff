@@ -5,7 +5,7 @@ the composite action (`verify-vX.Y`) and the initializer (`init-vN`) never
 move and are listed with the release that introduced them. Dates are the tag
 dates on `origin`.
 
-## Unreleased (`verify-v1.8`, `init-v11`, spec 3.9.0, escrow spec 1.0.2)
+## v0.6.0 — 2026-12-04 (`verify-v1.8`, `init-v11`, spec 3.9.0, escrow spec 1.0.2)
 
 - **Security:** closed a pull-request gate bypass in head mode's merge-commit
   rule, present since `verify-v1.2` (issue class: a merge-commit check that
@@ -213,9 +213,11 @@ dates on `origin`.
 - **Updated** `verify_signoff.py` to enforce single-valued
   `Signoff-Transcript-Escrow` trailers and `gsa-escrow.md` §3.2–§3.3 to match
   the pilot's manifest fingerprint encoding and repository-relative locators.
-- **Delivery:** new immutable `init-v11` and `verify-v1.8` pins prepared for
-  publication on merge. Project and citation versions remain at v0.5.0 until a
-  project release is cut.
+- **Delivery:** new immutable `init-v11` and `verify-v1.8` pins, published on
+  merge, and the first project release since `v0.5.0`. The project, helper
+  and citation versions move to `0.6.0` together (`pyproject.toml`,
+  `attest.py --version`, `CITATION.cff`). The two pin updates below shipped
+  as pins without a release of their own and are part of this one.
 
 ## Previous pin update (`verify-v1.6` → `verify-v1.7`, `init-v9` → `init-v10`, spec 3.8.1)
 
