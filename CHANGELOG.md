@@ -139,6 +139,24 @@ dates on `origin`.
   reviewed commit the transcript belongs to. `--audit` follows the same rule
   (it took the second parent before) and its report says that the other
   parent is not covered.
+- **Fixed** `--audit` reporting a match for a transcript shorter than the
+  attestation's `Signoff-Transcript-Bytes`, when the digest in the trailers
+  was that of the shorter file. It now reads up to that many bytes and fails
+  when the file holds fewer, before anything is hashed or exported. A file
+  that has grown since the signoff still passes.
+- **Changed** which attestation `--audit` checks, to the one the gate reports
+  for the same commit. An attestation commit is audited as itself and fails
+  when it is malformed (not empty, more than one parent, not attesting its
+  parent and its parent's tree); it used to fall through to notes and to
+  older attestations of the tree it sat on. Trailers in the message of any
+  other commit are no longer read. For such a commit an interview is audited
+  before a skip record wherever each is found (the commit's note, the tree's
+  note, the history), where the first record met used to win. A merge that is
+  not clean, or that Git cannot compute, is covered only by a note on itself,
+  and the failure gives the reason. An attestation of the commit's own tree
+  in its history is audited before a merge parent's, and a malformed
+  attestation parent fails. Every report names the reviewed commit and the
+  attestation commit or note the record came from.
 - **Added** an opt-in private Git transcript escrow pilot (`escrow.py` and
   `ESCROW.md`): `attest.py commit --escrow-config FILE` encrypts the attested
   transcript snapshot locally with `age` for native X25519 recipients and

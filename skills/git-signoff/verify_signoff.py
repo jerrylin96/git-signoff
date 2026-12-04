@@ -77,6 +77,19 @@ statements attached to the very object being verified.
            does and is reported as a skip record. An interview attestation is
            never hidden by a skip record of the same commit or tree (§5.2).
 
+  --audit [COMMIT]   instead of a mode: is the local transcript the one an
+           attestation names? The attestation is the one head mode reports for
+           COMMIT (default HEAD). An attestation commit is audited as itself
+           and fails when it is malformed. Any other commit is audited through
+           an intact note on it or on its tree, or a sound attestation commit
+           in its history, an interview before a skip record; a clean merge
+           that nothing covers, through a parent, and only when exactly one
+           parent is an attestation commit (resolve_audit_record). The
+           transcript passes when its first Signoff-Transcript-Bytes bytes
+           hash to Signoff-Transcript-Digest. A file that holds fewer bytes
+           fails; one that has grown since the signoff passes. --export PATH
+           writes the audited bytes out.
+
 Exit 0 on pass, 1 on fail. No dependencies beyond Python 3.10+ and git;
 copy this file anywhere or run it via the companion composite action
 (verify/action.yml in the git-signoff repository). The file is vendored into
@@ -122,6 +135,7 @@ import hashlib  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
 import subprocess  # noqa: E402
+from collections import namedtuple  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 # The pin tag this file ships under. tag.yml's PINS list and the install
@@ -1094,125 +1108,182 @@ def split_attestation_blocks(payload):
     return blocks if blocks else ([payload.strip()] if payload.strip() else [])
 
 
-def extract_attestation_trailers(repo, target, seen=None, depth=0):
-    """Find and return trailers dict for target commit or tree."""
-    if depth > 10:
-        return None
-    if seen is None:
-        seen = set()
+# The one attestation record --audit checks: its trailers, and where it was
+# found. `attestation` is the attestation commit, `found_in` the note, and
+# `merge` the merge commit whose parent `attestation` is when the record was
+# reached through that parent and covers it alone.
+AuditRecord = namedtuple("AuditRecord", "trailers attestation found_in merge", defaults=(None, None, None))
 
-    commit_proc = git(repo, "rev-parse", f"{target}^{{commit}}", check=False)
-    if commit_proc.returncode != 0:
-        return None
-    commit = commit_proc.stdout.strip()
+
+def _strongest(found):
+    """The record that ranks first (_evidence_rank), the earliest of equals; None of none."""
+    return min(found, key=lambda record: _evidence_rank(record.trailers), default=None)
+
+
+def resolve_audit_record(repo, target):
+    """(record, None) for the attestation --audit checks for `target`, or
+    (None, lines) saying why there is none.
+
+    The rule is the gate's, so that --audit and head mode speak of the same
+    record for the same commit.
+
+    An attestation commit is audited as itself. It is judged the way the gate
+    judges one at the tip (own_attestation), and a malformed one fails here:
+    no note and no older attestation is audited in its place. Whether it
+    records an interview or a skipped one, it is the record that was named.
+
+    Any other commit is covered by an intact attestation in a note on it or on
+    its tree, or by a sound attestation commit in its history (commit_evidence).
+    Trailers in its own message are not an attestation: anyone can write them,
+    and a squash merge copies them there. An interview is audited before a
+    skip record wherever the two are found (§5.2), and an interview with a
+    transcript digest before one without. A cat_sort_uniq-merged note cannot
+    be audited, since its lines no longer say which digest went with which
+    byte count.
+
+    A merge that cannot be judged (clean_merge_parents says why) is covered by
+    a note on itself or not at all. A clean merge that nothing covers is
+    followed into a parent only when exactly one parent is an attestation
+    commit, the rule escrow.resolve_snapshot follows; that parent is judged as
+    strictly as a named one, and the record says it covers that parent alone.
+    """
+    nothing = f"FAIL: No signoff attestation found for {target}"
+    resolved = git(repo, "rev-parse", f"{target}^{{commit}}", check=False)
+    if resolved.returncode != 0:
+        return None, [nothing]
+    commit = resolved.stdout.strip()
     tree = git(repo, "rev-parse", f"{commit}^{{tree}}", check=False).stdout.strip()
-    message = git(repo, "log", "-1", "--format=%B", commit, check=False).stdout
 
-    # 1. Check target commit's own message
-    if SUBJECT_RE.match(message) or "Signoff-Spec-Version:" in message:
-        t = parse_trailers(message)
-        if not validate_single(t):
-            if commit in t.get("Signoff-Reviewed-Commit-SHA", []) or tree in t.get(
-                "Signoff-Reviewed-Tree-SHA", []
-            ):
-                return t
-            if SUBJECT_RE.match(message):
-                parent = git(repo, "rev-parse", f"{commit}~1", check=False).stdout.strip()
-                parent_tree = ""
-                if parent:
-                    parent_tree = git(repo, "rev-parse", f"{parent}^{{tree}}", check=False).stdout.strip()
-                if (
-                    parent
-                    and parent_tree
-                    and tree == parent_tree
-                    and t.get("Signoff-Reviewed-Commit-SHA", [None])[0] == parent
-                    and t.get("Signoff-Reviewed-Tree-SHA", [None])[0] == parent_tree
-                ):
-                    return t
+    own = own_attestation(repo, commit)
+    if own:
+        trailers, _, problems = own
+        if problems:
+            return None, [f"FAIL: {target} is a malformed attestation commit: " + "; ".join(problems)]
+        return AuditRecord(trailers, attestation=commit), None
 
-    # 2. Check notes on commit and tree
-    for note_target in (commit, tree):
+    in_notes = []
+    for note_target, where in ((commit, f"note on commit {commit[:7]}"), (tree, f"note on tree {tree[:7]}")):
         for payload in note_payloads(repo, note_target):
             for block in split_attestation_blocks(payload):
-                t = parse_trailers(block)
-                if not validate_single(t) and _anchors(t, commit, tree):
-                    return t
+                trailers = parse_trailers(block)
+                if not validate_single(trailers) and _anchors(trailers, commit, tree):
+                    in_notes.append(AuditRecord(trailers, found_in=where))
+    noted = _strongest(in_notes)
+    if noted and not is_skip_record(noted.trailers):
+        return noted, None
+    skip = noted  # a skip record is held back: an interview may lie further on
 
-    # 3. A merge commit has no attestation of its own, and parent order does
-    #    not say which side was reviewed (clean_merge_parents). A parent is
-    #    followed only when exactly one of the two is an attestation commit,
-    #    the rule escrow.resolve_snapshot follows; check_audit says so in its
-    #    report.
-    parent = _sole_attestation_parent(repo, commit, tree)
-    if parent and parent not in seen:
-        seen.add(parent)
-        found = extract_attestation_trailers(repo, parent, seen=seen, depth=depth + 1)
-        if found:
-            return found
+    parents, error = clean_merge_parents(repo, commit, tree)
+    if error:
+        return (skip, None) if skip else (None, [error])
 
-    # 4. Fall back to scanning commit history (same evidence rule as check_head)
+    in_history = []
     for _, payload, sha in history_payloads(repo, commit):
-        t = parse_trailers(payload)
-        if not validate_single(t) and _earned_anchor(repo, sha, t, commit, tree):
-            return t
+        trailers = parse_trailers(payload)
+        if validate_single(trailers) or not _earned_anchor(repo, sha, trailers, commit, tree):
+            continue
+        in_history.append(AuditRecord(trailers, attestation=sha))
+        if _evidence_rank(trailers) == (False, False):
+            break  # an interview with a transcript digest: nothing ranks above it
+    found = _strongest(in_history)
+    if found and not is_skip_record(found.trailers):
+        return found, None
+    skip = skip or found
+    if skip:
+        return skip, None
 
-    return None
+    if not parents:
+        return None, [nothing]
+    parent = _sole_attestation_parent(repo, parents)
+    if not parent:
+        return None, [
+            nothing,
+            f"  {commit[:7]} is a merge commit without an attestation of its own, and not exactly one of its "
+            "parents is an attestation commit; name the attestation commit to audit",
+        ]
+    trailers, _, problems = own_attestation(repo, parent)
+    if problems:
+        return None, [
+            f"FAIL: merge commit {commit[:7]} has one attestation-commit parent, {parent[:7]}, and it is malformed: "
+            + "; ".join(problems)
+        ]
+    return AuditRecord(trailers, attestation=parent, merge=commit), None
 
 
-def _sole_attestation_parent(repo, commit, tree):
-    """The one parent of clean merge `commit` that is an attestation commit;
-    None when `commit` is no clean 2-parent merge, or none or both of its
-    parents are attestation commits."""
-    parents, _ = clean_merge_parents(repo, commit, tree)
+def extract_attestation_trailers(repo, target):
+    """Trailers of the attestation --audit checks for `target`, or None."""
+    found, _ = resolve_audit_record(repo, target)
+    return found.trailers if found else None
+
+
+def _sole_attestation_parent(repo, parents):
+    """The one of a clean merge's two `parents` that is an attestation commit;
+    None when neither is one or both are."""
     attested = [
         parent
-        for parent in parents or ()
+        for parent in parents
         if SUBJECT_RE.match(git(repo, "log", "-1", "--format=%B", parent, check=False).stdout)
     ]
     return attested[0] if len(attested) == 1 else None
 
 
-def _audited_through_a_merge(repo, target, trailers):
-    """A report line for an attestation that covers neither the audited commit
-    nor its tree: it was reached through a merge parent. None otherwise."""
-    commit = git(repo, "rev-parse", f"{target}^{{commit}}", check=False).stdout.strip()
-    tree = git(repo, "rev-parse", f"{commit}^{{tree}}", check=False).stdout.strip() if commit else ""
-    if not commit or _anchors(trailers, commit, tree):
-        return None
-    reviewed = trailers.get("Signoff-Reviewed-Commit-SHA", ["?"])[0]
-    return (f"  Attestation of {reviewed[:7]}, reached through one parent of merge commit {commit[:7]}; "
-            "the other parent is not covered by it")
+def _read_prefix(path, nbytes):
+    """The first `nbytes` bytes of the file at `path`, or all of it when it
+    holds fewer.
+
+    Read in pieces. `nbytes` comes from a commit message or a note, which
+    anyone can write, and a single read of that size asks for the memory
+    before it finds out that the file is short."""
+    pieces, wanted = [], nbytes
+    with open(path, "rb") as stream:
+        while wanted > 0:
+            piece = stream.read(min(wanted, 1 << 20))
+            if not piece:
+                break
+            pieces.append(piece)
+            wanted -= len(piece)
+    return b"".join(pieces)
 
 
 def check_audit(repo, target="HEAD", export_path=None):
-    """Audit local transcript against signoff trailers on target."""
-    trailers = extract_attestation_trailers(repo, target)
-    if not trailers:
-        lines = [f"FAIL: No signoff attestation found for {target}"]
-        commit = git(repo, "rev-parse", f"{target}^{{commit}}", check=False).stdout.strip()
-        if commit and len(git(repo, "log", "-1", "--format=%P", commit, check=False).stdout.split()) > 1:
-            lines.append(
-                f"  {commit[:7]} is a merge commit without an attestation of its own, and not exactly one of its "
-                "parents is an attestation commit; name the attestation commit to audit"
-            )
-        return False, lines
-    through_merge = _audited_through_a_merge(repo, target, trailers)
+    """Audit the local transcript against the attestation that covers `target`.
 
-    errs = validate_single(trailers)
-    if errs:
-        return False, [f"FAIL: Malformed signoff attestation on {target}: " + "; ".join(errs)]
-
+    Which attestation that is, resolve_audit_record decides. The transcript is
+    the attested one when its first Signoff-Transcript-Bytes bytes hash to
+    Signoff-Transcript-Digest. A file that holds fewer bytes is not, whatever
+    the bytes it does hold hash to; one that has grown since is, because a
+    session goes on after the signoff. Every report names the record that was
+    checked. Returns (passed, lines-to-print)."""
+    found, failure = resolve_audit_record(repo, target)
+    if not found:
+        return False, failure
+    trailers = found.trailers
+    reviewed = trailers.get("Signoff-Reviewed-Commit-SHA", ["?"])[0]
     status = trailers.get("Signoff-Status", [""])[0]
+    skip = status == SKIPPED_STATUS
+    through_merge = [
+        f"  Attestation of {reviewed[:7]}, reached through one parent of merge commit {found.merge[:7]}; "
+        "the other parent is not covered by it"
+    ] if found.merge else []
+    record = [
+        f"  Reviewed commit: {reviewed}",
+        *([f"  Attestation: {found.attestation}"] if found.attestation else []),
+        *([f"  Found in: {found.found_in}"] if found.found_in else []),
+    ]
+    # Under the first line of every report but the two notices, whose first line gives the status.
+    about = [*through_merge, *([f"  Status: {status} (no interview was held)"] if skip else []), *record]
+
     if status == "VERIFIED_BY_HUMAN_NO_TRANSCRIPT_DIGEST":
         return True, [
             f"[NOTICE] Attestation for {target} verified without transcript digest (status: {status}).",
-            *([through_merge] if through_merge else []),
+            *through_merge,
+            *record,
         ]
-    skip = status == SKIPPED_STATUS
     if skip and trailers.get("Signoff-Transcript-Digest", [""])[0] == "unavailable":
         return True, [
             f"[NOTICE] Attestation for {target} records a skipped interview without a transcript digest (status: {status}).",
-            *([through_merge] if through_merge else []),
+            *through_merge,
+            *record,
         ]
 
     conv_id = trailers.get("Signoff-Conversation-ID", [""])[0]
@@ -1222,7 +1293,7 @@ def check_audit(repo, target="HEAD", export_path=None):
         or ".." in conv_id
         or conv_id.startswith(".")
     ):
-        return False, [f"FAIL: Malformed or unsafe Signoff-Conversation-ID {conv_id!r}"]
+        return False, [f"FAIL: Malformed or unsafe Signoff-Conversation-ID {conv_id!r}", *about]
 
     expected_digest = trailers.get("Signoff-Transcript-Digest", [""])[0]
     bytes_str = trailers.get("Signoff-Transcript-Bytes", [""])[0]
@@ -1233,7 +1304,7 @@ def check_audit(repo, target="HEAD", export_path=None):
         if nbytes < 0:
             raise ValueError()
     except (ValueError, TypeError):
-        return False, [f"FAIL: Malformed Signoff-Transcript-Bytes {bytes_str!r}"]
+        return False, [f"FAIL: Malformed Signoff-Transcript-Bytes {bytes_str!r}", *about]
 
     # Resolve transcript path
     if os.environ.get("GIT_SIGNOFF_TRANSCRIPT_FILE"):
@@ -1301,21 +1372,30 @@ def check_audit(repo, target="HEAD", export_path=None):
             else:
                 return False, [
                     "FAIL: For generic-file harnesses, the conversation ID is not a local file path. "
-                    "Please set GIT_SIGNOFF_TRANSCRIPT_FILE=<path/to/transcript.jsonl> to audit."
+                    "Please set GIT_SIGNOFF_TRANSCRIPT_FILE=<path/to/transcript.jsonl> to audit.",
+                    *about,
                 ]
         else:
-            return False, [f"FAIL: Unsupported or unknown harness {harness_id!r}"]
+            return False, [f"FAIL: Unsupported or unknown harness {harness_id!r}", *about]
 
     if not transcript_path.is_file():
-        return False, [f"FAIL: Transcript file not found at {transcript_path}"]
+        return False, [f"FAIL: Transcript file not found at {transcript_path}", *about]
 
-    raw_bytes = transcript_path.read_bytes()[:nbytes]
+    # The length is checked on the bytes that were read, before anything is
+    # hashed or exported: the digest of a shorter file may well be the trailer's.
+    raw_bytes = _read_prefix(transcript_path, nbytes)
+    if len(raw_bytes) != nbytes:
+        return False, [
+            f"❌ MISMATCH: Transcript at {transcript_path} holds {len(raw_bytes)} bytes, fewer than the {nbytes} the "
+            "attestation records (Signoff-Transcript-Bytes)",
+            *about,
+        ]
     actual_digest = f"sha256:{hashlib.sha256(raw_bytes).hexdigest()}"
 
     if actual_digest != expected_digest:
         return False, [
             f"❌ MISMATCH: Transcript SHA-256 {actual_digest} does not match trailer {expected_digest}",
-            *([through_merge] if through_merge else []),
+            *about,
         ]
 
     if export_path:
@@ -1325,8 +1405,7 @@ def check_audit(repo, target="HEAD", export_path=None):
 
     lines = [
         f"✅ VALID MATCH: Transcript SHA-256 matches {expected_digest}",
-        *([through_merge] if through_merge else []),
-        *([f"  Status: {status} (no interview was held)"] if skip else []),
+        *about,
         f"  Harness: {harness_id}",
         f"  Conversation ID: {conv_id}",
         f"  Bytes verified: {len(raw_bytes)}",

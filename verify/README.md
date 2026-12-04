@@ -424,9 +424,11 @@ On the machine where the signoff interview occurred, the reviewer runs the verif
 ```bash
 python3 .claude/skills/git-signoff/verify_signoff.py --audit HEAD --export /tmp/transcript.jsonl
 ```
-The verifier resolves the local transcript for the harness (`claude-code`, `antigravity-cli`, `codex-cli`, etc.), checks that the first $N$ bytes match the `Signoff-Transcript-Digest` trailer, and writes the snapshot to the specified path:
+The verifier resolves the local transcript for the harness (`claude-code`, `antigravity-cli`, `codex-cli`, etc.), checks that the first $N$ bytes (`Signoff-Transcript-Bytes`) match the `Signoff-Transcript-Digest` trailer, and writes the snapshot to the specified path. A file that holds fewer than $N$ bytes fails; one that has grown since the signoff passes. The report names the attestation that was checked:
 ```text
 ✅ VALID MATCH: Transcript SHA-256 matches sha256:1675b6...
+  Reviewed commit: 979cb450d23460cfa98eabcada909b22f38c7346
+  Attestation: 5bec5ee31eb7955b56072a0c44fe85f08bbd0939
   Harness: claude-code
   Conversation ID: 979cb45-session
   Bytes verified: 8432

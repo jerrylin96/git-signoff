@@ -527,6 +527,27 @@ def test_head_mode_fails_on_a_merge_that_committed_its_conflict_as_is(repo):
     ]
 
 
+def _git_without_merge_tree(repo, tmp_path, monkeypatch):
+    """Put a `git` first on PATH that refuses `merge-tree --write-tree` the way
+    Git before 2.38 does, and passes everything else to the real one."""
+    bindir = tmp_path / "old_git_bin"
+    bindir.mkdir()
+    shim = bindir / "git"
+    real_git = subprocess.run(["sh", "-c", "command -v git"], capture_output=True, text=True).stdout.strip()
+    shim.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        '  *" merge-tree --write-tree "*) echo "fatal: unknown rev --write-tree" >&2; exit 128 ;;\n'
+        "esac\n"
+        f'exec "{real_git}" "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    refused = subprocess.run(["git", "merge-tree", "--write-tree", "HEAD", "HEAD"], cwd=repo, capture_output=True)
+    assert refused.returncode == 128, "the stand-in git is not the one being run"
+
+
 def test_head_mode_says_what_it_needs_when_git_cannot_compute_the_merge(repo, tmp_path, monkeypatch):
     """Stock Ubuntu 22.04 ships Git 2.34, whose merge-tree takes three trees and
     knows no --write-tree. No merge commit can be checked there. The failure
@@ -542,22 +563,7 @@ def test_head_mode_says_what_it_needs_when_git_cannot_compute_the_merge(repo, tm
     merge_commit = git(repo, "rev-parse", "HEAD").stdout.strip()
     assert verify_signoff.check_head(str(repo), "HEAD", base=before)[0]
 
-    bindir = tmp_path / "old_git_bin"
-    bindir.mkdir()
-    shim = bindir / "git"
-    real_git = subprocess.run(["sh", "-c", "command -v git"], capture_output=True, text=True).stdout.strip()
-    shim.write_text(
-        "#!/bin/sh\n"
-        'case " $* " in\n'
-        '  *" merge-tree --write-tree "*) echo "fatal: unknown rev --write-tree" >&2; exit 128 ;;\n'
-        "esac\n"
-        f'exec "{real_git}" "$@"\n',
-        encoding="utf-8",
-    )
-    shim.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
-    refused = subprocess.run(["git", "merge-tree", "--write-tree", before, pr_head], cwd=repo, capture_output=True)
-    assert refused.returncode == 128, "the stand-in git is not the one being run"
+    _git_without_merge_tree(repo, tmp_path, monkeypatch)
 
     ok, lines = verify_signoff.check_head(str(repo), "HEAD", base=before)
     assert not ok
@@ -1483,6 +1489,16 @@ def audit_attestation_message(
     )
 
 
+def _record_for(transcript, reviewed, tree, conv_id, nbytes=None, status="VERIFIED_BY_HUMAN"):
+    """An attestation payload whose digest is that of the bytes `transcript`,
+    and whose byte count is their length unless `nbytes` says otherwise."""
+    return audit_attestation_message(
+        reviewed, tree, conv_id=conv_id, status=status,
+        digest=f"sha256:{hashlib.sha256(transcript).hexdigest()}",
+        nbytes=str(len(transcript) if nbytes is None else nbytes),
+    )
+
+
 def test_check_audit_valid_match(repo, tmp_path, monkeypatch):
     t_file = tmp_path / "transcript.jsonl"
     raw_content = b'{"msg": "interview log"}\n{"msg": "extra"}\n'
@@ -1572,12 +1588,13 @@ def test_check_audit_does_not_pick_a_merge_parent_by_position(repo, tmp_path, mo
 
 def test_check_audit_does_not_follow_a_parent_through_a_merge_that_is_not_clean(repo, tmp_path, monkeypatch):
     """A merge that carries a change of its own is not what either parent's
-    attestation covers."""
+    attestation covers, and the audit says what the gate says about it. A
+    record of the merge itself is another matter: it names what was reviewed."""
     transcript = tmp_path / "feature.jsonl"
     transcript.write_bytes(b"the interview\n")
-    _attested_with_transcript(repo, "feature", transcript.read_bytes())
+    attestation = _attested_with_transcript(repo, "feature", transcript.read_bytes())
     git(repo, "checkout", "-q", "main")
-    commit_file(repo, "main-moved.txt", "main moved on", "main advances")
+    moved = commit_file(repo, "main-moved.txt", "main moved on", "main advances")
     git(repo, "merge", "-q", "--no-ff", "--no-commit", "feature")
     (repo / "smuggled.txt").write_text("not in either parent")
     git(repo, "add", "smuggled.txt")
@@ -1586,7 +1603,120 @@ def test_check_audit_does_not_follow_a_parent_through_a_merge_that_is_not_clean(
     monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(transcript))
     ok, lines = verify_signoff.check_audit(str(repo), dirty)
     assert not ok
-    assert lines[0] == f"FAIL: No signoff attestation found for {dirty}"
+    assert lines == [
+        f"FAIL: merge commit {dirty[:7]} tree does not match clean 3-way merge of parents {moved[:7]} and "
+        f"{attestation[:7]} (manual conflict resolution or unreviewed changes introduced in merge)"
+    ]
+    assert lines == verify_signoff.check_head(str(repo), dirty)[1]
+
+    own = tmp_path / "merge.jsonl"
+    own.write_bytes(b"an interview about the merge as it stands\n")
+    record = _record_for(own.read_bytes(), dirty, _sha(repo, f"{dirty}^{{tree}}"), "conv-merge")
+    git(repo, "notes", "--ref=refs/notes/signoff", "add", "-m", record, dirty)
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(own))
+    ok, lines = verify_signoff.check_audit(str(repo), dirty)
+    assert ok, lines
+    assert "VALID MATCH" in lines[0]
+    assert lines[1:3] == [f"  Reviewed commit: {dirty}", f"  Found in: note on commit {dirty[:7]}"]
+
+
+def test_check_audit_reports_a_merge_git_cannot_compute_instead_of_auditing_a_parent(repo, tmp_path, monkeypatch):
+    """Whether a merge is clean decides whether a parent's attestation says
+    anything about it. Where Git cannot compute the merge that is not known,
+    and the audit reports it rather than say that no attestation exists."""
+    mine = tmp_path / "mine.jsonl"
+    mine.write_bytes(b"my interview\n")
+    attestation = _attested_with_transcript(repo, "feature", mine.read_bytes())
+    moved = _advance_main(repo)
+    updated = _merge(repo, "feature", "main", "Merge branch 'main' into feature")
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(mine))
+    ok, lines = verify_signoff.check_audit(str(repo), updated)
+    assert ok, lines
+    assert lines[1].startswith("  Attestation of ") and "reached through one parent of merge commit" in lines[1]
+
+    _git_without_merge_tree(repo, tmp_path, monkeypatch)
+    ok, lines = verify_signoff.check_audit(str(repo), updated)
+    assert not ok
+    assert lines == [
+        f"FAIL: merge commit {updated[:7]} could not be checked: git merge-tree --write-tree failed for "
+        f"{attestation[:7]} and {moved[:7]} (fatal: unknown rev --write-tree). It needs Git 2.38 or newer and the "
+        "full history of both parents."
+    ]
+
+    # A record of the merge commit itself needs no merge computed.
+    own = tmp_path / "merge.jsonl"
+    own.write_bytes(b"an interview about the merged result\n")
+    record = _record_for(own.read_bytes(), updated, _sha(repo, f"{updated}^{{tree}}"), "conv-merge")
+    git(repo, "notes", "--ref=refs/notes/signoff", "add", "-m", record, _sha(repo, f"{updated}^{{tree}}"))
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(own))
+    ok, lines = verify_signoff.check_audit(str(repo), updated)
+    assert ok, lines
+    assert "VALID MATCH" in lines[0] and f"  Reviewed commit: {updated}" in lines
+
+
+def test_check_audit_prefers_an_attestation_of_the_target_to_one_of_a_merge_parent(repo, tmp_path, monkeypatch):
+    """A merge whose tree is one that was reviewed is covered the way any
+    commit is, and the gate reports that attestation. --audit looked at the
+    parents first and audited the one that covers a single side."""
+    whole, left_only = tmp_path / "whole.jsonl", tmp_path / "left.jsonl"
+    whole.write_bytes(b"the interview about x and y together\n")
+    left_only.write_bytes(b"the interview about x alone\n")
+    # main: x and y arrive together and are attested, then both are backed out
+    (repo / "x.txt").write_text("x")
+    (repo / "y.txt").write_text("y")
+    git(repo, "add", "x.txt", "y.txt")
+    git(repo, "commit", "-q", "-m", "add x and y")
+    together, tree = _sha(repo), _sha(repo, "HEAD^{tree}")
+    git(repo, "commit", "-q", "--allow-empty", "-m", _record_for(whole.read_bytes(), together, tree, "conv-whole"))
+    of_the_whole = _sha(repo)
+    git(repo, "rm", "-q", "x.txt", "y.txt")
+    git(repo, "commit", "-q", "-m", "back x and y out")
+    # one branch restores x and is attested, another restores y and is not
+    git(repo, "checkout", "-q", "-b", "left")
+    restored_x = commit_file(repo, "x.txt", "x", "restore x")
+    left_record = _record_for(left_only.read_bytes(), restored_x, _sha(repo, "HEAD^{tree}"), "conv-left")
+    git(repo, "commit", "-q", "--allow-empty", "-m", left_record)
+    git(repo, "checkout", "-q", "-b", "right", "main")
+    commit_file(repo, "y.txt", "y", "restore y")
+    merged = _merge(repo, "left", "right", "Merge branch 'right' into left")
+    assert _sha(repo, f"{merged}^{{tree}}") == tree  # the merge holds the tree that was reviewed whole
+
+    passed, gate = verify_signoff.check_head(str(repo), merged)
+    assert passed and f"attested via commit {of_the_whole[:7]} (reviewed tree)" in gate[0]
+
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(whole))
+    ok, lines = verify_signoff.check_audit(str(repo), merged)
+    assert ok, lines
+    assert "VALID MATCH" in lines[0]
+    assert lines[1:3] == [f"  Reviewed commit: {together}", f"  Attestation: {of_the_whole}"]
+    assert not any("reached through" in line for line in lines)
+
+
+def test_check_audit_refuses_a_merge_whose_attestation_parent_is_malformed(repo, tmp_path, monkeypatch):
+    """One parent of a clean merge is an attestation commit, and it is the one
+    that would be audited. A malformed one is refused as it is when named:
+    --audit went on into that parent's history and audited an older attestation
+    of the tree the parent happened to sit on."""
+    older = tmp_path / "older.jsonl"
+    older.write_bytes(b"an older interview\n")
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(older))
+    base, base_tree = _sha(repo), _sha(repo, "HEAD^{tree}")
+    git(repo, "commit", "-q", "--allow-empty", "-m", _record_for(older.read_bytes(), base, base_tree, "conv-older"))
+    start = _sha(repo)
+    attestation = _attested_with_transcript(repo, "feature", b"the feature interview\n", start=start)
+    git(repo, "checkout", "-q", "-b", "rebased", start)
+    git(repo, "cherry-pick", "--allow-empty", attestation)
+    rebased = _sha(repo)
+    git(repo, "checkout", "-q", "-b", "other", start)
+    commit_file(repo, "other.txt", "other work", "work on other")
+    merged = _merge(repo, "rebased", "other", "Merge branch 'other' into rebased")
+
+    ok, lines = verify_signoff.check_audit(str(repo), merged)
+    assert not ok
+    assert lines == [
+        f"FAIL: merge commit {merged[:7]} has one attestation-commit parent, {rebased[:7]}, and it is malformed: "
+        "attestation commit does not attest its parent; attestation does not attest its parent's tree"
+    ]
 
 
 def test_check_audit_does_not_choose_between_two_attested_parents(repo, tmp_path, monkeypatch):
@@ -1659,6 +1789,7 @@ def test_check_audit_missing_file(repo, tmp_path, monkeypatch):
     ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
     assert ok is False
     assert any("Transcript file not found" in line for line in lines)
+    assert lines[1:] == [f"  Reviewed commit: {reviewed}", f"  Attestation: {_sha(repo)}"]  # which record it was
 
 
 @pytest.mark.parametrize(
@@ -1688,6 +1819,7 @@ def test_check_audit_security_path_traversal(repo, bad_conv_id):
     ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
     assert ok is False
     assert any("Malformed or unsafe" in line for line in lines)
+    assert lines[1:] == [f"  Reviewed commit: {reviewed}", f"  Attestation: {_sha(repo)}"]
 
 
 def test_check_audit_security_null_byte(repo, monkeypatch):
@@ -1702,7 +1834,8 @@ def test_check_audit_security_null_byte(repo, monkeypatch):
         "Signoff-Transcript-Bytes": ["10"],
         "Signoff-Verified-By": ["tester@example.com"],
     }
-    monkeypatch.setattr(verify_signoff, "extract_attestation_trailers", lambda repo, target: trailers)
+    found = verify_signoff.AuditRecord(trailers)
+    monkeypatch.setattr(verify_signoff, "resolve_audit_record", lambda repo, target: (found, None))
     ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
     assert ok is False
     assert any("Malformed or unsafe" in line for line in lines)
@@ -1722,6 +1855,7 @@ def test_check_audit_no_transcript_notice(repo):
     ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
     assert ok is True
     assert any("NOTICE" in line for line in lines)
+    assert lines[1:] == [f"  Reviewed commit: {reviewed}", f"  Attestation: {_sha(repo)}"]
 
 
 def test_check_audit_no_attestation_fails(repo):
@@ -1994,7 +2128,8 @@ def test_check_audit_rejects_unrelated_reviewed_commit_sha(repo):
 
     ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
     assert ok is False
-    assert any("No signoff attestation found" in line for line in lines)
+    assert len(lines) == 1 and lines[0].startswith("FAIL: HEAD is a malformed attestation commit: ")
+    assert "attestation commit does not attest its parent" in lines[0]
 
 
 def test_check_audit_fetches_origin_notes(repo, monkeypatch):
@@ -2100,6 +2235,24 @@ def test_check_audit_generic_file_missing_env(repo, monkeypatch):
     ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
     assert ok is False
     assert any("GIT_SIGNOFF_TRANSCRIPT_FILE" in line for line in lines)
+    assert lines[1:] == [f"  Reviewed commit: {reviewed}", f"  Attestation: {_sha(repo)}"]
+
+
+@pytest.mark.parametrize(
+    "fields, problem",
+    [
+        ({"nbytes": "many"}, "FAIL: Malformed Signoff-Transcript-Bytes 'many'"),
+        ({"nbytes": "-1"}, "FAIL: Malformed Signoff-Transcript-Bytes '-1'"),
+        ({"harness_id": "some-other-harness"}, "FAIL: Unsupported or unknown harness 'some-other-harness'"),
+    ],
+)
+def test_check_audit_names_the_record_whose_transcript_it_could_not_look_for(repo, monkeypatch, fields, problem):
+    monkeypatch.delenv("GIT_SIGNOFF_TRANSCRIPT_FILE", raising=False)
+    reviewed, tree = _sha(repo), _sha(repo, "HEAD^{tree}")
+    git(repo, "commit", "-q", "--allow-empty", "-m", audit_attestation_message(reviewed, tree, **fields))
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
+    assert ok is False
+    assert lines == [problem, f"  Reviewed commit: {reviewed}", f"  Attestation: {_sha(repo)}"]
 
 
 def test_check_audit_rejects_malformed_trailers(repo):
@@ -2124,7 +2277,288 @@ def test_check_audit_rejects_malformed_trailers(repo):
 
     ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
     assert ok is False
-    assert any("Malformed signoff attestation" in line or "No signoff attestation found" in line for line in lines)
+    assert lines == ["FAIL: HEAD is a malformed attestation commit: invalid Signoff-Status 'INVALID_STATUS'"]
+
+
+# --- Audit: the byte count, and which record is audited (verify-v1.8) ---
+#
+# --audit answers one question: is this local file the transcript an attestation
+# names? Until verify-v1.8 it could say yes about fewer bytes than the
+# attestation records, and it chose the attestation by its own rules, which
+# were not the gate's.
+
+
+def test_check_audit_fails_when_the_transcript_is_shorter_than_the_attested_byte_count(repo, tmp_path, monkeypatch):
+    """An attestation names a digest and a byte count. A file that holds fewer
+    bytes is not the attested transcript, even when the digest is that of the
+    bytes it does hold: --audit hashed whatever it could read and reported a
+    match over a count it never looked at."""
+    transcript = tmp_path / "transcript.jsonl"
+    held = b'{"msg": "all there is"}\n'
+    transcript.write_bytes(held)
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(transcript))
+    reviewed, tree = _sha(repo), _sha(repo, "HEAD^{tree}")
+    claimed = len(held) + 100
+    git(repo, "commit", "-q", "--allow-empty", "-m", _record_for(held, reviewed, tree, "conv-short", nbytes=claimed))
+    attestation = _sha(repo)
+    exported = tmp_path / "exported.jsonl"
+
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD", export_path=str(exported))
+    assert ok is False
+    assert lines == [
+        f"❌ MISMATCH: Transcript at {transcript} holds {len(held)} bytes, fewer than the {claimed} the attestation "
+        "records (Signoff-Transcript-Bytes)",
+        f"  Reviewed commit: {reviewed}",
+        f"  Attestation: {attestation}",
+    ]
+    assert not exported.exists()  # nothing is exported from a file that failed the audit
+
+
+def test_check_audit_still_matches_after_bytes_are_appended_to_the_transcript(repo, tmp_path, monkeypatch):
+    """A session goes on after the signoff and its transcript file grows. The
+    attested bytes are the first Signoff-Transcript-Bytes of it, and the export
+    is those bytes and no more."""
+    transcript = tmp_path / "transcript.jsonl"
+    snapshot = b'{"msg": "the interview"}\n'
+    transcript.write_bytes(snapshot)
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(transcript))
+    reviewed, tree = _sha(repo), _sha(repo, "HEAD^{tree}")
+    git(repo, "commit", "-q", "--allow-empty", "-m", _record_for(snapshot, reviewed, tree, "conv-grows"))
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
+    assert ok, lines
+
+    with open(transcript, "ab") as stream:
+        stream.write(b'{"msg": "the session went on"}\n' * 50_000)  # well past one read
+    exported = tmp_path / "exported.jsonl"
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD", export_path=str(exported))
+    assert ok, lines
+    assert "VALID MATCH" in lines[0]
+    assert f"  Bytes verified: {len(snapshot)}" in lines
+    assert exported.read_bytes() == snapshot
+
+
+def test_check_audit_reads_a_snapshot_larger_than_one_read(repo, tmp_path, monkeypatch):
+    transcript = tmp_path / "transcript.jsonl"
+    snapshot = b'{"msg": "a long interview"}\n' * 100_000  # 2.7 MB
+    transcript.write_bytes(snapshot + b"later\n")
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(transcript))
+    reviewed, tree = _sha(repo), _sha(repo, "HEAD^{tree}")
+    git(repo, "commit", "-q", "--allow-empty", "-m", _record_for(snapshot, reviewed, tree, "conv-long"))
+    exported = tmp_path / "exported.jsonl"
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD", export_path=str(exported))
+    assert ok, lines
+    assert f"  Bytes verified: {len(snapshot)}" in lines
+    assert exported.read_bytes() == snapshot
+
+
+@pytest.mark.parametrize("claimed", [2**40, 10**30])
+def test_check_audit_fails_cleanly_on_a_byte_count_no_file_holds(repo, tmp_path, monkeypatch, claimed):
+    """The count is read from a commit message or a note, which anyone can
+    write. It does not decide how much memory the audit asks for."""
+    transcript = tmp_path / "transcript.jsonl"
+    held = b"a short file\n"
+    transcript.write_bytes(held)
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(transcript))
+    reviewed, tree = _sha(repo), _sha(repo, "HEAD^{tree}")
+    git(repo, "commit", "-q", "--allow-empty", "-m", _record_for(held, reviewed, tree, "conv-huge", nbytes=claimed))
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
+    assert ok is False
+    assert f"holds {len(held)} bytes, fewer than the {claimed} the attestation records" in lines[0]
+
+
+def test_check_audit_names_the_record_it_audited(repo, tmp_path, monkeypatch):
+    """Which attestation was checked is part of the answer: the commit that
+    was reviewed, and the attestation commit or the note the record came from."""
+    transcript = tmp_path / "transcript.jsonl"
+    content = b"the interview\n"
+    transcript.write_bytes(content)
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(transcript))
+    digest = f"sha256:{hashlib.sha256(content).hexdigest()}"
+    reviewed, tree = _sha(repo), _sha(repo, "HEAD^{tree}")
+    git(repo, "commit", "-q", "--allow-empty", "-m", _record_for(content, reviewed, tree, "conv-named"))
+    attestation = _sha(repo)
+
+    for target in ("HEAD", attestation):
+        ok, lines = verify_signoff.check_audit(str(repo), target)
+        assert ok and lines == [
+            f"✅ VALID MATCH: Transcript SHA-256 matches {digest}",
+            f"  Reviewed commit: {reviewed}",
+            f"  Attestation: {attestation}",
+            "  Harness: generic-file",
+            "  Conversation ID: conv-named",
+            f"  Bytes verified: {len(content)}",
+        ]
+
+    # A later commit with the same tree is covered by the attestation in its history.
+    git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
+    assert ok and lines[1:3] == [f"  Reviewed commit: {reviewed}", f"  Attestation: {attestation}"]
+
+    # After a squash merge only the note on the tree is left, and there is no attestation commit to name.
+    squashed = init_repo(tmp_path / "squashed")
+    commit_file(squashed, "a.txt", "hello", "squash-merged")
+    assert _sha(squashed, "HEAD^{tree}") == tree
+    git(squashed, "notes", "--ref=refs/notes/signoff", "add", "-m", _record_for(content, reviewed, tree, "conv-named"), tree)
+    ok, lines = verify_signoff.check_audit(str(squashed), "HEAD")
+    assert ok and lines[1:3] == [f"  Reviewed commit: {reviewed}", f"  Found in: note on tree {tree[:7]}"]
+    assert not any(line.startswith("  Attestation:") for line in lines)
+
+    # The record is named when the transcript does not match it, too.
+    transcript.write_bytes(b"another file!\n")
+    ok, lines = verify_signoff.check_audit(str(repo), attestation)
+    assert not ok and "MISMATCH" in lines[0]
+    assert lines[1:] == [f"  Reviewed commit: {reviewed}", f"  Attestation: {attestation}"]
+
+
+@pytest.mark.parametrize("declares_its_own_tree", [False, True])
+def test_check_audit_refuses_an_attestation_commit_that_carries_a_change(repo, tmp_path, monkeypatch, declares_its_own_tree):
+    """--audit was given an attestation commit that also changes a file. It is
+    malformed, as it is at the gate, and nothing is audited in its place: not a
+    note on the tree it produced, and not its own trailers on the strength of
+    naming that tree."""
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_bytes(b"the interview\n")
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(transcript))
+    reviewed, parent_tree = _sha(repo), _sha(repo, "HEAD^{tree}")
+    (repo / "smuggled.txt").write_text("not reviewed")
+    git(repo, "add", "smuggled.txt")
+    own_tree = git(repo, "write-tree").stdout.strip()
+    declared = own_tree if declares_its_own_tree else parent_tree
+    git(repo, "commit", "-q", "-m", _record_for(transcript.read_bytes(), reviewed, declared, "conv-smuggle"))
+    note = _record_for(transcript.read_bytes(), reviewed, own_tree, "conv-note")
+    git(repo, "notes", "--ref=refs/notes/signoff", "add", "-m", note, own_tree)
+
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
+    assert not ok
+    assert len(lines) == 1 and lines[0].startswith("FAIL: HEAD is a malformed attestation commit: ")
+    assert "attestation commit is not empty" in lines[0]
+    assert lines == verify_signoff.check_head(str(repo), "HEAD")[1]
+
+
+def test_check_audit_refuses_an_attestation_commit_with_two_parents(repo, tmp_path, monkeypatch):
+    """An attestation commit has one parent. One with two is a merge that kept
+    its first parent's tree and dropped the other side, and the attestation of
+    the first parent says nothing about that."""
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_bytes(b"the interview\n")
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(transcript))
+    reviewed, tree = _sha(repo), _sha(repo, "HEAD^{tree}")
+    git(repo, "checkout", "-q", "-b", "other")
+    other = commit_file(repo, "other.txt", "other work", "work on other")
+    message = _record_for(transcript.read_bytes(), reviewed, tree, "conv-merge")
+    merged = git(repo, "commit-tree", tree, "-p", reviewed, "-p", other, "-m", message).stdout.strip()
+
+    ok, lines = verify_signoff.check_audit(str(repo), merged)
+    assert not ok
+    assert lines == [
+        f"FAIL: {merged} is a malformed attestation commit: attestation commit has 2 parents "
+        "(an attestation commit has exactly one)"
+    ]
+
+
+def test_check_audit_refuses_a_rebased_attestation_commit_and_audits_nothing_in_its_place(repo, tmp_path, monkeypatch):
+    """A rebase or a cherry-pick gives an attestation commit a new parent, which
+    it does not attest. --audit of it went on into the history and audited an
+    older attestation of the tree it now sits on, without saying so."""
+    older = tmp_path / "older.jsonl"
+    older.write_bytes(b"an older interview\n")
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(older))
+    base, base_tree = _sha(repo), _sha(repo, "HEAD^{tree}")
+    git(repo, "commit", "-q", "--allow-empty", "-m", _record_for(older.read_bytes(), base, base_tree, "conv-older"))
+    start = _sha(repo)
+    attestation = _attested_with_transcript(repo, "feature", b"the feature interview\n", start=start)
+    git(repo, "checkout", "-q", "main")
+    git(repo, "cherry-pick", "--allow-empty", attestation)
+    rebased = _sha(repo)
+    assert _sha(repo, f"{rebased}~1") == start and _sha(repo, f"{rebased}^{{tree}}") == base_tree
+
+    ok, lines = verify_signoff.check_audit(str(repo), rebased)
+    assert not ok
+    assert lines == [
+        f"FAIL: {rebased} is a malformed attestation commit: attestation commit does not attest its parent; "
+        "attestation does not attest its parent's tree"
+    ]
+    # The older attestation is still there to be audited, under its own name.
+    ok, lines = verify_signoff.check_audit(str(repo), start)
+    assert ok, lines
+
+
+def test_check_audit_does_not_take_trailers_from_a_commit_that_is_not_an_attestation_commit(repo):
+    """Anyone can write trailers into a commit message, and a squash merge
+    copies them there. They are an attestation where the gate reads one: in an
+    attestation commit, or in a note. --audit took them from any commit whose
+    message named its own tree, and reported the attestation as verified."""
+    (repo / "feature.txt").write_text("work")
+    git(repo, "add", "feature.txt")
+    tree = git(repo, "write-tree").stdout.strip()
+    payload = audit_attestation_message(
+        _sha(repo), tree, harness_id="unknown", conv_id="unavailable", digest="unavailable", nbytes="unavailable",
+        status="VERIFIED_BY_HUMAN_NO_TRANSCRIPT_DIGEST",
+    )
+    git(repo, "commit", "-q", "-m", "Add the feature (#12)\n\n" + payload.split("\n\n", 1)[1])
+    assert _sha(repo, "HEAD^{tree}") == tree
+
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
+    assert not ok
+    assert lines == ["FAIL: No signoff attestation found for HEAD"]
+    assert not verify_signoff.check_head(str(repo), "HEAD")[0]
+
+
+@pytest.mark.parametrize("where", ["note", "history"])
+def test_check_audit_does_not_audit_a_record_the_gate_calls_invalid(repo, tmp_path, monkeypatch, where):
+    """A payload the gate rejects is no attestation for the audit either, in a
+    note or in the history, however well its digest matches the file."""
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_bytes(b"the interview\n")
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(transcript))
+    reviewed, tree = _sha(repo), _sha(repo, "HEAD^{tree}")
+    payload = _record_for(transcript.read_bytes(), reviewed, tree, "conv-v2").replace(
+        "Signoff-Spec-Version: 1.0", "Signoff-Spec-Version: 2.0"
+    )
+    if where == "note":
+        git(repo, "notes", "--ref=refs/notes/signoff", "add", "-m", payload, tree)
+    else:
+        git(repo, "commit", "-q", "--allow-empty", "-m", payload)
+        git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
+
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
+    assert not ok
+    assert lines == ["FAIL: No signoff attestation found for HEAD"]
+    assert not verify_signoff.check_head(str(repo), "HEAD")[0]
+
+
+def test_check_audit_stops_at_the_first_interview_with_a_digest_in_the_history(repo, tmp_path, monkeypatch):
+    """Nothing ranks above an interview with a transcript digest, so the lookup
+    ends there as the gate's does, and a long history is not judged in full."""
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_bytes(b"the newest interview\n")
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(transcript))
+    tree = _sha(repo, "HEAD^{tree}")
+    for conv_id, content in (("oldest", b"the oldest interview\n"), ("middle", b"the middle interview\n"),
+                             ("newest", transcript.read_bytes())):
+        git(repo, "commit", "-q", "--allow-empty", "-m", _record_for(content, _sha(repo), tree, conv_id))
+    newest = _sha(repo)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
+
+    judged = []
+    commit_evidence = verify_signoff.commit_evidence
+
+    def counting(repo_path, sha, trailers):
+        judged.append(sha)
+        return commit_evidence(repo_path, sha, trailers)
+
+    monkeypatch.setattr(verify_signoff, "commit_evidence", counting)
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
+    assert ok, lines
+    assert f"  Attestation: {newest}" in lines
+    assert judged == [newest]
+
+
+def test_extract_attestation_trailers_returns_what_the_audit_would_check(repo):
+    assert verify_signoff.extract_attestation_trailers(str(repo), "HEAD") is None
+    reviewed, _ = attest_head(repo)
+    assert verify_signoff.extract_attestation_trailers(str(repo), "HEAD")["Signoff-Reviewed-Commit-SHA"] == [reviewed]
+    assert verify_signoff.extract_attestation_trailers(str(repo), "no-such-ref") is None
 
 
 

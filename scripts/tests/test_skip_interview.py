@@ -474,9 +474,11 @@ def test_audit_of_a_skip_record_without_a_transcript_is_a_notice(repo):
     git(repo, "commit", "-q", "--allow-empty", "-m", _audit_record(reviewed, tree, "unavailable", "unavailable"))
     ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
     assert ok is True
-    assert lines[0] == (
-        f"[NOTICE] Attestation for HEAD records a skipped interview without a transcript digest (status: {SKIPPED})."
-    )
+    assert lines == [
+        f"[NOTICE] Attestation for HEAD records a skipped interview without a transcript digest (status: {SKIPPED}).",
+        f"  Reviewed commit: {reviewed}",
+        f"  Attestation: {sha(repo)}",
+    ]
 
 
 def test_audit_of_a_skip_record_checks_the_transcript_and_says_no_interview_was_held(repo, tmp_path, monkeypatch):
@@ -497,6 +499,182 @@ def test_audit_of_a_skip_record_checks_the_transcript_and_says_no_interview_was_
     ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
     assert ok is False
     assert "MISMATCH" in lines[0]
+
+
+def _two_transcripts(tmp_path):
+    """(path, content) of the session in which the interview was skipped, and of the interview held later."""
+    skipped = tmp_path / "skipped.jsonl", b'{"msg": "skip the interview for this one"}\n'
+    held = tmp_path / "interview.jsonl", b'{"msg": "what does this change do, and what can go wrong?"}\n'
+    for path, content in (skipped, held):
+        path.write_bytes(content)
+    return skipped, held
+
+
+def _audit_payload(reviewed, tree, content, status=SKIPPED):
+    return record(
+        reviewed, tree, status, digest=f"sha256:{hashlib.sha256(content).hexdigest()}",
+        extra=f"Signoff-Harness-ID: generic-file\nSignoff-Conversation-ID: conv-1\nSignoff-Transcript-Bytes: {len(content)}\n",
+    )
+
+
+def test_audit_of_a_named_skip_record_audits_that_record_whatever_else_covers_the_commit(repo, tmp_path, monkeypatch):
+    """Naming an attestation commit asks about that record. An interview held
+    later for the same commit, in a note or on top of it, is another record."""
+    (skip_file, skip_bytes), (held_file, held_bytes) = _two_transcripts(tmp_path)
+    reviewed, tree = sha(repo), tree_of(repo)
+    git(repo, "commit", "-q", "--allow-empty", "-m", _audit_payload(reviewed, tree, skip_bytes))
+    skip = sha(repo)
+    git(repo, "notes", NOTES, "add", "-m", _audit_payload(reviewed, tree, held_bytes, INTERVIEWED), tree)
+    git(repo, "commit", "-q", "--allow-empty", "-m", _audit_payload(skip, tree, held_bytes, INTERVIEWED))
+    interview = sha(repo)
+
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(skip_file))
+    ok, lines = verify_signoff.check_audit(str(repo), skip)
+    assert ok, lines
+    assert "VALID MATCH" in lines[0]
+    assert lines[1:4] == [
+        f"  Status: {SKIPPED} (no interview was held)",
+        f"  Reviewed commit: {reviewed}",
+        f"  Attestation: {skip}",
+    ]
+    ok, lines = verify_signoff.check_audit(str(repo), interview)  # the other record, against the wrong file
+    assert not ok and "MISMATCH" in lines[0] and f"  Attestation: {interview}" in lines
+
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(held_file))
+    ok, lines = verify_signoff.check_audit(str(repo), interview)
+    assert ok, lines
+    assert lines[1:3] == [f"  Reviewed commit: {skip}", f"  Attestation: {interview}"]
+    assert not any("no interview was held" in line for line in lines)
+    ok, lines = verify_signoff.check_audit(str(repo), skip)
+    assert not ok and "MISMATCH" in lines[0] and f"  Status: {SKIPPED} (no interview was held)" in lines
+
+
+def _skip_note_on_the_commit_interview_note_on_the_tree(repo, skip_bytes, held_bytes):
+    reviewed, tree = sha(repo), tree_of(repo)
+    git(repo, "notes", NOTES, "add", "-m", _audit_payload(reviewed, tree, skip_bytes), reviewed)
+    git(repo, "notes", NOTES, "add", "-m", _audit_payload(reviewed, tree, held_bytes, INTERVIEWED), tree)
+    return f"  Found in: note on tree {tree[:7]}"
+
+
+def _skip_then_interview_in_one_note(repo, skip_bytes, held_bytes):
+    reviewed, tree = sha(repo), tree_of(repo)
+    git(repo, "notes", NOTES, "add", "-m", _audit_payload(reviewed, tree, skip_bytes), tree)
+    git(repo, "notes", NOTES, "append", "-m", _audit_payload(reviewed, tree, held_bytes, INTERVIEWED), tree)
+    return f"  Found in: note on tree {tree[:7]}"
+
+
+def _skip_note_and_an_interview_in_the_history(repo, skip_bytes, held_bytes):
+    reviewed, tree = sha(repo), tree_of(repo)
+    git(repo, "commit", "-q", "--allow-empty", "-m", _audit_payload(reviewed, tree, held_bytes, INTERVIEWED))
+    interview = sha(repo)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
+    git(repo, "notes", NOTES, "add", "-m", _audit_payload(reviewed, tree, skip_bytes), tree)
+    return f"  Attestation: {interview}"
+
+
+def _skip_record_on_top_of_an_interview_in_the_history(repo, skip_bytes, held_bytes):
+    reviewed, tree = sha(repo), tree_of(repo)
+    git(repo, "commit", "-q", "--allow-empty", "-m", _audit_payload(reviewed, tree, held_bytes, INTERVIEWED))
+    interview = sha(repo)
+    git(repo, "commit", "-q", "--allow-empty", "-m", _audit_payload(interview, tree, skip_bytes))  # by hand
+    git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
+    return f"  Attestation: {interview}"
+
+
+@pytest.mark.parametrize(
+    "arrange",
+    [
+        _skip_note_on_the_commit_interview_note_on_the_tree,
+        _skip_then_interview_in_one_note,
+        _skip_note_and_an_interview_in_the_history,
+        _skip_record_on_top_of_an_interview_in_the_history,
+    ],
+)
+def test_audit_of_a_commit_checks_the_interview_wherever_a_skip_record_is_found_first(repo, tmp_path, monkeypatch, arrange):
+    """A commit that is no attestation commit is covered by whatever the gate
+    would count for it, and the gate never lets a skip record hide an interview
+    (§5.2). --audit took the first record it met: the commit's note before the
+    tree's, the first block of a note, the newest commit in the log."""
+    (skip_file, skip_bytes), (held_file, held_bytes) = _two_transcripts(tmp_path)
+    where = arrange(repo, skip_bytes, held_bytes)
+
+    passed, gate = verify_signoff.check_head(str(repo), "HEAD")  # an interview is required, and there is one
+    assert passed, gate
+
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(held_file))
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
+    assert ok, lines
+    assert "VALID MATCH" in lines[0] and where in lines
+    assert not any("no interview was held" in line for line in lines)
+
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(skip_file))
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
+    assert not ok and "MISMATCH" in lines[0] and where in lines
+
+
+def test_audit_of_a_commit_that_only_a_skip_record_covers_checks_the_skip_record(repo, tmp_path, monkeypatch):
+    (skip_file, skip_bytes), _ = _two_transcripts(tmp_path)
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(skip_file))
+    reviewed, tree = sha(repo), tree_of(repo)
+
+    # in a note, after a squash merge
+    squashed = _squashed(repo, tmp_path)
+    git(squashed, "notes", NOTES, "add", "-m", _audit_payload(reviewed, tree, skip_bytes), tree)
+    ok, lines = verify_signoff.check_audit(str(squashed), "HEAD")
+    assert ok, lines
+    assert lines[1:4] == [
+        f"  Status: {SKIPPED} (no interview was held)",
+        f"  Reviewed commit: {reviewed}",
+        f"  Found in: note on tree {tree[:7]}",
+    ]
+
+    # in the history, under a later empty commit
+    git(repo, "commit", "-q", "--allow-empty", "-m", _audit_payload(reviewed, tree, skip_bytes))
+    skip = sha(repo)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
+    assert ok, lines
+    assert lines[1:4] == [
+        f"  Status: {SKIPPED} (no interview was held)",
+        f"  Reviewed commit: {reviewed}",
+        f"  Attestation: {skip}",
+    ]
+
+    # in both: the note is read first, as it is at the gate
+    git(repo, "notes", NOTES, "add", "-m", _audit_payload(reviewed, tree, skip_bytes), tree)
+    ok, lines = verify_signoff.check_audit(str(repo), "HEAD")
+    assert ok and f"  Found in: note on tree {tree[:7]}" in lines
+
+
+def test_audit_of_a_merge_that_is_not_clean_checks_a_skip_record_of_the_merge_itself(repo, tmp_path, monkeypatch):
+    """Nothing is inferred about a merge that carries a change of its own, from
+    its parents or from the history. A record written for the merge itself
+    stands, and a skip record is one."""
+    (skip_file, skip_bytes), _ = _two_transcripts(tmp_path)
+    monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(skip_file))
+    git(repo, "checkout", "-q", "-b", "feature")
+    commit_file(repo, "b.txt", "feature work", "feature work")
+    sign(repo, INTERVIEWED)
+    git(repo, "checkout", "-q", "main")
+    commit_file(repo, "c.txt", "main moved on", "main advances")
+    git(repo, "merge", "-q", "--no-ff", "--no-commit", "feature")
+    (repo / "smuggled.txt").write_text("not in either parent")
+    git(repo, "add", "smuggled.txt")
+    git(repo, "commit", "-q", "-m", "Merge pull request #1, with a change of its own")
+    dirty = sha(repo)
+
+    ok, lines = verify_signoff.check_audit(str(repo), dirty)
+    assert not ok
+    assert len(lines) == 1 and "tree does not match clean 3-way merge of parents" in lines[0]
+
+    git(repo, "notes", NOTES, "add", "-m", _audit_payload(dirty, tree_of(repo, dirty), skip_bytes), dirty)
+    ok, lines = verify_signoff.check_audit(str(repo), dirty)
+    assert ok, lines
+    assert lines[1:4] == [
+        f"  Status: {SKIPPED} (no interview was held)",
+        f"  Reviewed commit: {dirty}",
+        f"  Found in: note on commit {dirty[:7]}",
+    ]
 
 
 # --- the producer: attest.py commit --skip-interview --------------------------------
