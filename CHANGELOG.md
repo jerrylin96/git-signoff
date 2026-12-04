@@ -85,7 +85,10 @@ dates on `origin`.
   - `init.py --interview {optional,required}` asks, and writes the answer to
     the workflow and to the config. A first install defaults to `optional`;
     running it over an existing install keeps what that workflow does, and a
-    workflow that does not mention the input requires the interview. The
+    workflow that does not mention the input requires the interview. What the
+    workflow does is the `interview` input of its
+    `jerrylin96/git-signoff/verify@` step, each one if it has several; the
+    same words in another step, a script or a comment are not read. The
     installed workflow is read from the integration branch, where the setup
     branch starts, whatever branch is checked out.
   - An interview can follow a skip: `attest.py prepare` accepts a tip that is

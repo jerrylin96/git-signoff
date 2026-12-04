@@ -236,6 +236,116 @@ def scaffold_config(repo_root: Path, integration_branch: str, interview: str = I
 
 WORKFLOW_RELPATH = ".github/workflows/git-signoff.yml"
 
+# What a step that runs the check `uses`, up to the pin. GitHub reads the owner
+# and the repository without regard to case.
+VERIFY_ACTION = "jerrylin96/git-signoff/verify@"
+
+# init has no YAML parser to hand (it is one file and imports nothing beyond
+# the standard library), and it needs one fact from a workflow: what the step
+# that runs the verify action gives the `interview` input. The functions below
+# read block-style YAML by indentation, which is how workflows are written and
+# how init writes its own. What they cannot read (flow style, as in
+# `with: {interview: optional}`, an alias, a quoted key) they do not report,
+# and existing_interview_setting takes an input it was not shown for one that
+# was not given.
+
+# A block scalar's header, `|` or `>`: all a key has for a value, or a list item by itself.
+_BLOCK_SCALAR = re.compile(r"(?:(?P<key>[^:]+):[ \t]+)?[|>][-+0-9]*(?:[ \t]+#.*)?")
+_YAML_KEY = re.compile(r"(?P<key>[A-Za-z_][\w-]*)[ \t]*:(?:[ \t]+(?P<value>.*))?")
+_QUOTED = re.compile(r"""(["'])(?P<text>[^"']*)\1(?:[ \t]+#.*)?""")
+
+
+def _yaml_entries(text: str) -> list[tuple[int, str]]:
+    """Block-style YAML as (column, content) entries, in order: each list dash
+    by itself, as "-", and each key with what follows it on its line. A step
+    written `- uses: x` is thus a dash and, two columns on, a key like the
+    step's other keys.
+
+    Left out: blank lines, comment lines, and the lines of a block scalar,
+    which is where a workflow keeps its scripts (`run: |`). A script may say
+    anything, a step with inputs included."""
+    entries = []
+    scalar_owner = None  # the column of what owns the block scalar being passed over
+    for line in text.splitlines():
+        content = line.lstrip(" ")
+        column = len(line) - len(content)
+        content = content.rstrip()
+        if not content:
+            continue
+        if scalar_owner is not None:
+            if column > scalar_owner:
+                continue
+            scalar_owner = None
+        dash = None
+        while content.startswith("- "):
+            entries.append((column, "-"))
+            dash = column
+            rest = content[1:].lstrip(" ")
+            column += len(content) - len(rest)
+            content = rest
+        if content.startswith("#"):
+            continue
+        entries.append((column, content))  # a dash alone on its line is its own entry already
+        header = _BLOCK_SCALAR.fullmatch(content)
+        if header:
+            scalar_owner = column if header["key"] else dash
+    return entries
+
+
+def _yaml_scalar(written: Optional[str]) -> str:
+    """What a key's value says, as written after the colon: without the quotes
+    around it and without the comment behind it. A quoted value that holds a
+    quote, or has anything but a comment behind it, comes back as written,
+    which is no value init compares against."""
+    written = (written or "").strip()
+    quoted = _QUOTED.fullmatch(written)
+    if quoted:
+        return quoted["text"]
+    return re.split(r"(?:^|[ \t]+)#", written, maxsplit=1)[0]
+
+
+def _keys_under(entries: list[tuple[int, str]], parent: int) -> list[tuple[str, Optional[str], int]]:
+    """(key, value as written, index) for each key of the block mapping under
+    entry `parent`. Under it are the entries after it that stand further right,
+    up to the first that does not; the mapping's keys are those in the column
+    of the first of them. Anything further right belongs to one of the keys."""
+    under = []
+    for index in range(parent + 1, len(entries)):
+        if entries[index][0] <= entries[parent][0]:
+            break
+        under.append(index)
+    keys = []
+    for index in under:
+        column, content = entries[index]
+        pair = _YAML_KEY.fullmatch(content) if column == entries[under[0]][0] else None
+        if pair:
+            keys.append((pair["key"], pair["value"], index))
+    return keys
+
+
+def verify_step_interview_inputs(workflow: str) -> list[list[str]]:
+    """For each step of `workflow` (its text) that runs the verify action, the
+    values its `with:` block gives the `interview` input: none when the step
+    leaves the input out, more than one only in a file GitHub would refuse."""
+    entries = _yaml_entries(workflow)
+    steps = []
+    for index, (_, content) in enumerate(entries):
+        if content != "-":
+            continue
+        keys = _keys_under(entries, index)
+        if not any(key == "uses" and _yaml_scalar(value).lower().startswith(VERIFY_ACTION) for key, value, _ in keys):
+            continue
+        steps.append(
+            [
+                _yaml_scalar(value)
+                for key, _, at in keys
+                if key == "with"
+                for name, value, _ in _keys_under(entries, at)
+                if name == "interview"
+            ]
+        )
+    return steps
+
 
 def setup_base(repo_root: Path, integration_branch: str) -> Optional[str]:
     """The revision the setup branch starts from: the integration branch as
@@ -257,6 +367,11 @@ def existing_interview_setting(repo_root: Path, base: Optional[str] = None) -> O
     so, "required" otherwise. A workflow that says nothing requires the
     interview, which is every install from before the option existed, so
     running init again never starts accepting skip records unasked.
+
+    The workflow says so where the step that runs the verify action gives it
+    `interview: optional` in its `with:` block, and every such step does
+    (verify_step_interview_inputs). The same words anywhere else are not the
+    check's setting: another step's input, a script, a comment.
 
     `base` is the revision the setup branch starts from (setup_base), and the
     workflow is read from that commit. The checkout may be on any branch: one
@@ -286,7 +401,8 @@ def existing_interview_setting(repo_root: Path, base: Optional[str] = None) -> O
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return "required"
-    says_optional = re.search(r"""^[ \t]*interview:[ \t]*(["']?)optional\1[ \t]*(#.*)?$""", text, re.MULTILINE)
+    steps = verify_step_interview_inputs(text)
+    says_optional = bool(steps) and all(given and set(given) == {"optional"} for given in steps)
     return "optional" if says_optional else "required"
 
 

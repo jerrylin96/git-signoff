@@ -560,6 +560,171 @@ def test_existing_interview_setting_of_an_unreadable_workflow_is_required(temp_g
     assert init.existing_interview_setting(temp_git_repo) == "required"
 
 
+# The setting is the `interview` input of the step that runs the verify action.
+# The same words in another step, in a script, or elsewhere in that step are
+# not it, and a workflow that leaves the input out requires the interview.
+
+_JOB = "name: signed off by humans\non:\n  pull_request:\njobs:\n  verify-signoff:\n    runs-on: ubuntu-latest\n"
+_STEPS = _JOB + "    steps:\n"
+_CHECKOUT = "      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n"
+_VERIFY = "      - uses: jerrylin96/git-signoff/verify@verify-v1.8\n"
+_OPTIONAL = "        with:\n          interview: optional\n"
+_ANOTHER_ACTION = "      - uses: example-org/ask-the-author@v2\n" + _OPTIONAL
+
+
+def _setting_of(repo, workflow_text, newline="\n"):
+    workflow = repo / ".github" / "workflows" / "git-signoff.yml"
+    workflow.parent.mkdir(parents=True, exist_ok=True)
+    workflow.write_bytes(workflow_text.replace("\n", newline).encode("utf-8"))
+    return init.existing_interview_setting(repo)
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        pytest.param(_STEPS + _CHECKOUT + _ANOTHER_ACTION + _VERIFY, id="another-step-before"),
+        pytest.param(
+            _STEPS + _VERIFY + '        with:\n          trusted-branches: "main"\n' + _ANOTHER_ACTION, id="another-step-after"
+        ),
+        pytest.param(
+            _STEPS + _VERIFY + "      - run: |\n          cat > inputs.yml <<EOF\n          interview: optional\n          EOF\n",
+            id="a-script",
+        ),
+        pytest.param(
+            _STEPS + _CHECKOUT + "      - name: write a workflow out\n        run: |\n"
+            "          cat > other.yml <<EOF\n"
+            "\n"  # a script goes on after an empty line
+            "          - uses: jerrylin96/git-signoff/verify@verify-v1.8\n"
+            "            with:\n"
+            "              interview: optional\n"
+            "          EOF\n",
+            id="a-script-that-spells-out-a-verify-step",
+        ),
+        pytest.param(
+            _STEPS + _CHECKOUT + "      - name: say what the gate would be\n        run: >-   # folded into one line\n"
+            "          - uses: jerrylin96/git-signoff/verify@verify-v1.8\n"
+            "            with:\n"
+            "              interview: optional\n",
+            id="a-folded-script-that-spells-out-a-verify-step",
+        ),
+        pytest.param(
+            _STEPS + "      - |  \n        - uses: jerrylin96/git-signoff/verify@verify-v1.8\n          with:\n"
+            "            interview: optional\n",
+            id="a-block-scalar-that-is-a-list-item",
+        ),
+        pytest.param(
+            _STEPS + "      - uses: example-org/run-an-action@v1\n        with:\n"
+            "          uses: jerrylin96/git-signoff/verify@verify-v1.8\n          interview: optional\n",
+            id="an-input-named-uses",
+        ),
+        pytest.param(
+            _STEPS + "      - uses: ./third_party/jerrylin96/git-signoff/verify@verify-v1.8\n" + _OPTIONAL, id="a-path-that-ends-like-it"
+        ),
+        pytest.param(
+            _STEPS + _VERIFY + "        env:\n          interview: optional\n        with:\n          mode: head\n",
+            id="the-verify-steps-env",
+        ),
+        pytest.param(
+            _STEPS + _VERIFY + "        with:\n          trusted-branches: |\n            main\n            interview: optional\n",
+            id="text-of-another-input",
+        ),
+        pytest.param(
+            _STEPS + _VERIFY + "        with:\n          mode: head\n            interview: optional\n",
+            id="deeper-than-the-inputs",
+        ),
+        pytest.param(_JOB + "    env:\n      interview: optional\n    steps:\n" + _VERIFY, id="the-jobs-env"),
+        pytest.param(_STEPS + _VERIFY + _OPTIONAL + _CHECKOUT + _VERIFY, id="one-verify-step-of-two"),
+        pytest.param(_STEPS + _VERIFY + _OPTIONAL + "          interview: required\n", id="said-twice-and-differently"),
+        pytest.param(_STEPS + _VERIFY + "        with: {interview: optional}\n", id="flow-style-is-not-read"),
+        pytest.param(
+            _STEPS + "      - uses: example-org/git-signoff/verify@verify-v1.8\n" + _OPTIONAL, id="another-repositorys-action"
+        ),
+        pytest.param(
+            _STEPS + "      - uses: jerrylin96/git-signoff/verify-something-else@v1\n" + _OPTIONAL, id="another-action-of-this-repository"
+        ),
+        pytest.param(
+            _STEPS + "      # - uses: jerrylin96/git-signoff/verify@verify-v1.8\n      #   with:\n      #     interview: optional\n"
+            + _VERIFY,
+            id="a-step-commented-out",
+        ),
+        pytest.param(_STEPS + _VERIFY + "        with:\n          interview: optional#for-now\n", id="no-comment-without-a-space"),
+        pytest.param(_STEPS + _VERIFY + "        with:\n          interview: 'optional' for now\n", id="text-after-the-quote"),
+        pytest.param(_STEPS + _VERIFY + "        with:\n          interview: # optional\n", id="only-a-comment-says-it"),
+        # ten characters, as the other inputs have, the first of them a tab: YAML does not indent with tabs
+        pytest.param(_STEPS + _VERIFY + "        with:\n\t         interview: optional\n", id="indented-with-a-tab"),
+        pytest.param(_STEPS + "      - name: jerrylin96/git-signoff/verify@verify-v1.8\n" + _OPTIONAL, id="a-step-only-named-so"),
+        pytest.param(_STEPS + _CHECKOUT, id="no-verify-step-at-all"),
+    ],
+)
+def test_existing_interview_setting_is_the_verify_steps_own_input(temp_git_repo, workflow):
+    assert _setting_of(temp_git_repo, workflow) == "required"
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        pytest.param(_STEPS + _CHECKOUT + _VERIFY + _OPTIONAL, id="as-scaffolded"),
+        pytest.param(_STEPS + _VERIFY + _OPTIONAL + _CHECKOUT + _ANOTHER_ACTION.replace("optional", "required"), id="steps-after-it"),
+        pytest.param(
+            _STEPS + "      - name: Verify the signoff\n        id: gate\n        uses: jerrylin96/git-signoff/verify@verify-v1.8\n"
+            + _OPTIONAL,
+            id="named-first",
+        ),
+        pytest.param(_STEPS + "      - with:\n          interview: optional\n        uses: jerrylin96/git-signoff/verify@verify-v1.8\n", id="inputs-first"),
+        pytest.param(_STEPS + '      - uses: "jerrylin96/git-signoff/verify@verify-v1.8"\n' + _OPTIONAL, id="action-in-double-quotes"),
+        pytest.param(_STEPS + "      - uses: 'jerrylin96/git-signoff/verify@verify-v1.8'  # the gate\n" + _OPTIONAL, id="action-in-single-quotes"),
+        pytest.param(
+            _STEPS + "      - uses: jerrylin96/git-signoff/verify@0123456789abcdef0123456789abcdef01234567 # verify-v1.8\n" + _OPTIONAL,
+            id="pinned-by-commit",
+        ),
+        pytest.param(_STEPS + "      - uses: JerryLin96/Git-Signoff/verify@verify-v1.8\n" + _OPTIONAL, id="owner-in-another-case"),
+        pytest.param(
+            _JOB + "    steps:\n    - uses: actions/checkout@v4\n    - uses: jerrylin96/git-signoff/verify@verify-v1.8\n"
+            "      with:\n        interview: optional\n",
+            id="list-not-indented",
+        ),
+        pytest.param(
+            _STEPS + "      -\n        uses: jerrylin96/git-signoff/verify@verify-v1.8\n" + _OPTIONAL, id="dash-on-its-own-line"
+        ),
+        pytest.param(
+            "jobs:\n    verify-signoff:\n        steps:\n            -   uses: jerrylin96/git-signoff/verify@verify-v1.8\n"
+            "                with:\n                    interview: optional\n",
+            id="four-spaces",
+        ),
+        pytest.param(
+            _STEPS + _VERIFY + "        with:\n          trusted-branches: |\n            main\n            release/*\n"
+            "          interview: optional\n",
+            id="after-an-input-of-several-lines",
+        ),
+        pytest.param(
+            _STEPS + "      - run: |\n          echo one\n\n          echo two\n" + _VERIFY + _OPTIONAL, id="after-a-script"
+        ),
+        pytest.param(_STEPS + _VERIFY + "        with:\n\n          interview : optional\n", id="space-before-the-colon"),
+        pytest.param(
+            _STEPS + _VERIFY + "        with:\n              # what the check accepts\n# and a line someone switched off\n"
+            "          interview: optional\n",
+            id="comments-in-other-columns",
+        ),
+        pytest.param(_STEPS + _VERIFY + _OPTIONAL + _CHECKOUT + _VERIFY + _OPTIONAL, id="both-verify-steps"),
+    ],
+)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_existing_interview_setting_reads_the_verify_step_however_it_is_written(temp_git_repo, workflow, newline):
+    assert _setting_of(temp_git_repo, workflow, newline) == "optional"
+
+
+def test_rerun_does_not_take_another_steps_input_for_the_checks_setting(temp_git_repo):
+    """The verify step says nothing, so the check installed here has never
+    accepted a skip record. A step of some other action that happens to take
+    an input of the same name must not turn that around on a re-run."""
+    _install_a_workflow_from_before_the_option(temp_git_repo, extra=_ANOTHER_ACTION)
+    committed = subprocess.check_output(["git", "show", "HEAD:.github/workflows/git-signoff.yml"], cwd=temp_git_repo, text=True)
+    assert "          interview: optional\n" in committed and committed.count("jerrylin96/git-signoff/verify@") == 1
+    result = _init(temp_git_repo)
+    assert result.interview == "required"
+    assert _interview_written(temp_git_repo) == ("required", "required")
+
+
 def test_setup_ruleset_gh_create_success(temp_git_repo):
     with patch("shutil.which", return_value="/usr/local/bin/gh"), \
          patch("subprocess.run") as mock_run:
