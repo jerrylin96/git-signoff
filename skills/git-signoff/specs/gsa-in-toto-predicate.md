@@ -95,8 +95,9 @@ rebases (gsa-core §5) — the reviewed tree.
    `tradeoffs` and `risks` are omitted. The trailers are absent from the
    record because nothing was examined, and `[]` would say that nothing was
    found. A consumer MUST NOT read such a statement as evidence of an
-   interview. Whether it satisfies a policy is the consumer's decision, and
-   without an explicit one it does not (gsa-core §5.2).
+   interview. Whether it satisfies a policy is the consumer's decision
+   (gsa-core §5.2: accepted by default alongside completed interviews, and
+   rejected where the consumer requires an interview).
 
 ## Open questions before registry submission
 

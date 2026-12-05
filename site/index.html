@@ -569,20 +569,20 @@ Signoff-Agent: … interview=standard/your-lab-id/sha256:5fd075753d5b</code></pr
       repository’s history: pull requests fail until the branch ends in a valid
       attestation, and your README carries the badge.</p>
       <div class="badge-strip">
-        <span class="badge-visual" role="img" aria-label="Badge reading: signed off by humans, passing">
-          <span class="l">signed off by humans</span><span class="r">passing</span>
+        <span class="badge-visual" role="img" aria-label="Badge reading: git-signoff, passing">
+          <span class="l">git-signoff</span><span class="r">passing</span>
         </span>
         <span class="badge-note">Green means the check found a signoff
-        record for this code. By default (<code class="inline">interview: required</code>)
+        record for this code. By default (<code class="inline">interview: optional</code>)
         that is a named human who completed the comprehension interview and
-        declared accountability. Where the workflow says
-        <code class="inline">interview: optional</code>, it can also be a named human
-        who declared accountability and recorded that they skipped the
-        interview. It is evidence of that record, not proof that the code is
-        understood or correct.</span>
+        declared accountability, or who declared accountability and recorded
+        that they skipped the interview. Where the workflow says
+        <code class="inline">interview: required</code>, only a completed
+        interview passes. It is evidence of that record, not proof that the
+        code is understood or correct.</span>
       </div>
       <pre class="cmd"><code><span class="c"># .github/workflows/git-signoff.yml</span>
-name: signed off by humans
+name: git-signoff
 on:
   pull_request:
   push: { branches: [ main ] }
@@ -600,11 +600,11 @@ jobs:
       <p>The interview is yours to decline. Ask for
       <code class="inline">/git-signoff --skip-interview</code> and the record says
       exactly that: who signed off, on which commit, and that nobody was
-      interviewed about it. The agent never suggests it. The check accepts
-      such a record only where the workflow passes
-      <code class="inline">interview: optional</code> to the verify step, and
-      then reports it as a skipped interview; a workflow that says nothing
-      requires the interview.</p>
+      interviewed about it. The agent never suggests it. By default
+      (<code class="inline">interview: optional</code>) the check accepts
+      such a record and reports it as a skipped interview; a workflow that
+      sets <code class="inline">interview: required</code> rejects skip
+      records and requires an interview.</p>
     </div>
   </div>
 </section>

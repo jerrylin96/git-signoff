@@ -43,8 +43,9 @@ Scope notes:
   `skip_record` in `expected.json` is valid, and a conforming verifier
   reports it as a record that the interview was skipped: never as malformed,
   and never as an interview. Whether it *satisfies a check* is the verifier
-  operator's configuration (§5.2: not unless explicitly configured) and
-  cannot be read from a payload, so no vector states it. The reference
+  operator's configuration (§5.2: accepted by default under `optional`,
+  rejected under `required`) and cannot be read from a payload, so no vector
+  states it. The reference
   suite's `scripts/tests/test_skip_interview.py` is the executable statement
   of that policy. A verifier written against gsa-core 3.8 rejects these
   vectors for their status, which is the safe reading of a status it does

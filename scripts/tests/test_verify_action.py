@@ -607,14 +607,14 @@ def _run_verify_step(work, **env):
     return subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=work, env=full_env, capture_output=True, text=True)
 
 
-def test_interview_input_defaults_to_required():
-    """A workflow that says nothing about the interview requires it: accepting
-    skip records is a decision somebody writes down."""
+def test_interview_input_defaults_to_optional():
+    """The action accepts both interviews and recorded skips by default;
+    a workflow that requires an interview sets `interview: required`."""
     text = _action()
     start = text.index("\n  interview:\n")
     block = text[start : text.index("\nruns:", start)]
-    assert "default: 'required'" in block
-    assert "optional" in block
+    assert "default: 'optional'" in block
+    assert "required" in block
 
 
 def test_verify_step_reads_its_inputs_from_env_never_from_script_text():
@@ -666,5 +666,5 @@ def test_an_interview_value_the_verifier_does_not_know_fails_the_check(tmp_path,
     git(repo, "commit", "-q", "--allow-empty", "-m", _skip_record(repo, work))
     proc = _run_verify_step(repo, INTERVIEW=value)
     assert proc.returncode == 2, proc.stdout + proc.stderr
-    assert "--interview" in proc.stderr and "'required', 'optional'" in proc.stderr
+    assert "--interview" in proc.stderr and re.search(r"choose from '?required'?, '?optional'?", proc.stderr)
     assert "PASS" not in proc.stdout

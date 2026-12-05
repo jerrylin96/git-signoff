@@ -65,28 +65,29 @@ dates on `origin`.
   nothing about understanding. The pieces:
   - `gsa-core.md` 3.9.0 defines the status (§2.1–§2.3, §4.1) and the rule for
     verifiers (new §5.2): a skip record is a valid payload, is reported as a
-    skipped interview and never as an interview, and satisfies a check only
-    where the verifier was explicitly configured to accept it.
-    `Signoff-Spec-Version` stays `1.0`.
+    skipped interview and never as an interview, satisfies a check by default
+    (`optional`), and is rejected where the verifier is configured to require
+    an interview (`required`). `Signoff-Spec-Version` stays `1.0`.
   - `attest.py commit --skip-interview` writes the record. It replaces
     `--level` and refuses `--level`, `--tradeoff` and `--risk` (exit 2). The
     preparation record, the approval marker and `--ack-no-transcript` apply
     as for any commit. It is refused (exit 2) where `.git-signoff/config.json`
     says `"interview": "required"`, and (exit 3) on top of another skip
-    record. The helper never derives the status, and its self-check accepts a
-    skip record only for this flag.
-  - `verify_signoff.py --interview {required,optional}`, default `required`,
-    and the action input `interview` with the same default. Under `required` a
-    skip record is evidence of nothing and the failure says what was found;
-    under `optional` it passes and the report says `records that the
-    interview was skipped`. History mode counts a reviewed commit once, as
+    record. The helper never derives the status, and its self-check checks a
+    skip record as a skip record and an interview strictly as an interview.
+  - `verify_signoff.py --interview {required,optional}`, default `optional`,
+    and the action input `interview` with the same default. Under `optional` a
+    skip record passes and the report says `records that the interview was
+    skipped`; under `required` a skip record is evidence of nothing and the
+    failure says what was found. History mode counts a reviewed commit once, as
     interviewed when it has both, and reports skip records separately.
     `--audit` names the status.
   - `init.py --interview {optional,required}` asks, and writes the answer to
     the workflow and to the config. A first install defaults to `optional`;
-    running it over an existing install keeps what that workflow does, and a
-    workflow that does not mention the input requires the interview. What the
-    workflow does is the `interview` input of its
+    running it over an existing install keeps what that workflow does (`optional`
+    when the verify step omits `interview` or sets `interview: optional`,
+    `required` when it sets `interview: required` or cannot be parsed cleanly).
+    What the workflow does is read strictly from the `with:` block of its
     `jerrylin96/git-signoff/verify@` step, each one if it has several; the
     same words in another step, a script or a comment are not read. The
     installed workflow is read from the integration branch, where the setup
@@ -116,23 +117,22 @@ dates on `origin`.
     and an interview, and a skip record without its transcript outcome. The
     in-toto mapping draft (0.1.2) omits `tradeoffs` and `risks` for a skip
     record.
-- **Behavior notes** for the skip record. A workflow that does not set
-  `interview` behaves as before. Pins before `verify-v1.8` reject the new
-  status as malformed, which fails closed; a branch that ends in a skip record
-  needs `verify-v1.8` with `interview: optional`, or an interview on top. The
-  policy is a line in the workflow file, which a pull request can edit like
-  any other line of it; `verify/README.md` ("Interview policy") says how to
-  protect it.
+- **Behavior notes** for the skip record. Pins before `verify-v1.8` reject the
+  new status as malformed, which fails closed; a branch that ends in a skip
+  record needs `verify-v1.8` (default `interview: optional`), or an interview
+  on top when `interview: required` is configured. The policy is a line in the
+  workflow file, which a pull request can edit like any other line of it;
+  `verify/README.md` ("Interview policy") says how to protect it.
 - **Renamed** the badge and the workflow from "attested by humans" to
-  "signed off by humans". The badge is GitHub's rendering of the workflow's
-  `name:`, and one name has to be true under both `interview` settings:
-  "attested" promises an interview, which a check that accepts a skip record
-  cannot. `init-v11` writes the new name. A re-run over an earlier install
-  renames the workflow and the alt text of the badge init wrote, and nothing
-  else in the README. A workflow installed by hand keeps its name until its
-  `name:` line is edited. The required check is the job, `verify-signoff`,
-  and does not change; anything of yours that refers to the workflow by name,
-  such as a `workflow_run` trigger, needs the new name.
+  "git-signoff". The badge is GitHub's rendering of the workflow's `name:`,
+  and one name serves both `interview` settings (`optional` and `required`)
+  without promising an interview when a skip record was accepted. `init-v11`
+  writes the new name. A re-run over an earlier install renames the workflow
+  and the alt text of the badge init wrote, and nothing else in the README. A
+  workflow installed by hand keeps its name until its `name:` line is edited.
+  The required check is the job, `verify-signoff`, and does not change;
+  anything of yours that refers to the workflow by name, such as a
+  `workflow_run` trigger, needs the new name.
 - **Changed** the verify action's last step to read `require` from the
   environment, like its other inputs, instead of from the script text.
 - **Fixed** the failure line for a merge commit where Git cannot compute the
@@ -153,10 +153,10 @@ dates on `origin`.
   minimum Git version.
 - **Changed** what the site and `verify/README.md` say a green badge means.
   It is evidence of a signoff record under the workflow's interview policy:
-  a completed comprehension interview by default, a completed interview or a
-  recorded skip under `interview: optional`, with a named human's declared
-  accountability either way. They no longer say that a green badge means a
-  named human understands the code.
+  by default (`interview: optional`) a completed comprehension interview or a
+  recorded skip, or under `interview: required` a completed interview only,
+  with a named human's declared accountability either way. They no longer say
+  that a green badge means a named human understands the code.
 - **Changed** `verify_signoff.clean_merge_pr_parent` to `clean_merge_parents`,
   which returns both parents of a clean merge and ranks neither. Escrow
   recovery no longer picks a merge parent by position (it could hand back

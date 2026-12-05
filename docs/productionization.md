@@ -111,7 +111,7 @@ personal social capital; the snowball requires a **visible artifact per
 use**, which GSA currently lacks (attestations live in git history where no
 third party encounters them). Two high-priority mechanisms:
 
-- **Badge + verifier check**: a README/PR badge ("signed off by humans";
+- **Badge + verifier check**: a README/PR badge ("git-signoff";
   "attested by humans" until `init-v11`) and a
   CI/GitHub check that verifies GSA trailers — every adopting repo becomes
   an advertisement. **Shipped 2026-08-06** as `verify/` (stdlib-only

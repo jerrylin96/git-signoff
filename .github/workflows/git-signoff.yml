@@ -1,4 +1,4 @@
-name: signed off by humans
+name: git-signoff
 
 # Dogfood of the sharing-loop artifact (docs/productionization.md): the
 # composite action in verify/ gates PRs on a valid GSA attestation at the

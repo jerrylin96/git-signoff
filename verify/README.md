@@ -1,4 +1,4 @@
-# signed off by humans — GSA verifier check & badge
+# git-signoff — GSA verifier check & badge
 
 A GitHub Actions check that verifies **Git Signoff Attestations** — the
 machine-parsable records `/git-signoff` writes after a human passes a Socratic
@@ -29,7 +29,7 @@ This automatically scaffolds the workflow, selects your domain interview profile
 **1.** Add `.github/workflows/git-signoff.yml` to your repository:
 
 ```yaml
-name: signed off by humans
+name: git-signoff
 
 on:
   pull_request:
@@ -49,7 +49,7 @@ jobs:
           fetch-depth: 0   # full history — attestations live in it
       - uses: jerrylin96/git-signoff/verify@verify-v1.8
         # with:
-        #   interview: optional   # also pass a recorded skip of the interview (default: required)
+        #   interview: required   # reject skip records and require an interview (default: optional)
 ```
 
 **2.** (Recommended) Enforce signoff before merge with the preconfigured GitHub Ruleset:
@@ -58,12 +58,12 @@ Download [`ruleset.json`](ruleset.json) and import it into your repository via *
 **3.** Add the badge to your README:
 
 ```markdown
-[![signed off by humans](https://github.com/OWNER/REPO/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/git-signoff.yml)
+[![git-signoff](https://github.com/OWNER/REPO/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/git-signoff.yml)
 ```
 
 Done. Pull requests now fail the check until the branch ends in a valid
 attestation (run `/git-signoff` before merging), and your default branch badge
-reads **signed off by humans: passing**.
+reads **git-signoff: passing**.
 
 Pin tags do not move. Backward-compatible fixes ship as new `verify-v1.x`
 tags; a breaking change to the action's inputs or pass criteria would ship
@@ -109,10 +109,10 @@ unavailable, and can be turned off with `GIT_SIGNOFF_NO_UPDATE_CHECK=1`.
 > - An attestation commit with a second parent is rejected.
 >
 > `verify-v1.8` also adds the `interview` input (see *Interview policy*
-> below). A workflow that does not set it keeps requiring an interview, so
-> nothing changes for an existing workflow; a third status,
-> `INTERVIEW_SKIPPED_BY_HUMAN`, is reported and accepted only under
-> `interview: optional`. Earlier pins reject that status as malformed.
+> below). A third status, `INTERVIEW_SKIPPED_BY_HUMAN`, records an explicit
+> human decision to skip the interview: it is reported as a skipped interview
+> and accepted by default (`interview: optional`), or rejected when a workflow
+> sets `interview: required`. Earlier pins reject that status as malformed.
 >
 > `verify-v1.8` also enforces single-valued `Signoff-Transcript-Escrow`
 > locators and exposes clean two-parent merge parent resolution
@@ -275,12 +275,12 @@ the time of the run.
 
 ### Interview policy
 
-`interview: required` is the default, and what a workflow that does not
-mention the input gets: only an attestation of an interview satisfies the
-check. `interview: optional` also accepts a **skip record**, an attestation
-whose status is `INTERVIEW_SKIPPED_BY_HUMAN`. `/git-signoff --skip-interview`
-writes one when a person asks to sign off without the interview: it names
-them, the commit and the tree, and says that nobody was interviewed
+`interview: optional` is the default, and what a workflow that does not
+mention the input gets: both an interview attestation and a **skip record**
+(status `INTERVIEW_SKIPPED_BY_HUMAN`) satisfy the check. `interview: required`
+accepts only an attestation of an interview. `/git-signoff --skip-interview`
+writes a skip record when a person asks to sign off without the interview: it
+names them, the commit and the tree, and says that nobody was interviewed
 ([gsa-core §2.2 and §5.2](../skills/git-signoff/specs/gsa-core.md)).
 
 - **Same lookup, different word in the log.** A skip record is found and
@@ -370,7 +370,7 @@ Override with inputs:
           scan-refs: auto    # head mode: auto | none | explicit refs (see above)
           base: auto         # head mode: auto | none | a revision (see Trusted base)
           trusted-branches: develop release/*   # head mode: branches besides the default that only change through this check
-          interview: optional   # required (default) | optional: also accept a recorded skip (see Interview policy)
+          interview: optional   # optional (default): also accept a recorded skip | required (see Interview policy)
 ```
 
 The verifier is a single stdlib-only Python file
@@ -453,14 +453,15 @@ The verifier recomputes the SHA-256 digest and confirms it matches the git attes
 Green means that the check found, for the commit it ran on, a signoff record
 that satisfies the workflow's [interview policy](#interview-policy):
 
-- **`interview: required`, the default.** A record that a named human
-  completed the comprehension interview about this code: answered it in
-  their own words, acknowledged the trade-offs and risks it named, and
-  declared accountability.
-- **`interview: optional`.** Such a record, or a record that a named human
-  declared accountability and decided to skip the interview. The check's log
-  and each attestation's `Signoff-Status` say which, and `--mode history`
-  reports how many of each a branch carries.
+- **`interview: optional`, the default.** A record that a named human
+  completed the comprehension interview about this code (answered it in their
+  own words, acknowledged the trade-offs and risks it named, and declared
+  accountability), or a record that a named human declared accountability and
+  decided to skip the interview. The check's log and each attestation's
+  `Signoff-Status` say which, and `--mode history` reports how many of each a
+  branch carries.
+- **`interview: required`.** Only a record of a completed comprehension
+  interview satisfies the check; skip records are rejected.
 
 Either way the record survives in git, tamper-evident. It is evidence that
 the interview was completed, or that the skip was recorded, and of who took

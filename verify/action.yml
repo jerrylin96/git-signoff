@@ -1,7 +1,7 @@
 name: 'Verify Git Signoff Attestation'
 description: >-
   CI check that verifies GSA human-comprehension attestations (/git-signoff)
-  against your repository. Backs a "signed off by humans" badge.
+  against your repository. Backs a "git-signoff" badge.
 branding:
   icon: 'user-check'
   color: 'green'
@@ -59,14 +59,15 @@ inputs:
     default: ''
   interview:
     description: >-
-      'required' (default): only an attestation of an interview satisfies this
-      check. 'optional': a skip record does too, which is a signoff whose
-      author asked to skip the interview and is recorded as having done so
-      (status INTERVIEW_SKIPPED_BY_HUMAN). The check reports which of the two
-      it found. Only this input decides: the repository's
+      'optional' (default): both an interview attestation and a skip record
+      satisfy this check, where a skip record is a signoff whose author asked
+      to skip the interview and is recorded as having done so (status
+      INTERVIEW_SKIPPED_BY_HUMAN). 'required': only an attestation of an
+      interview satisfies this check. The check reports which of the two it
+      found. Only this input decides: the repository's
       .git-signoff/config.json is early word for whoever runs /git-signoff
       and is not read here. Any other value fails the check.
-    default: 'required'
+    default: 'optional'
 
 runs:
   using: 'composite'

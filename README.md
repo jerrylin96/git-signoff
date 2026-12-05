@@ -1,6 +1,6 @@
 # git-signoff — Git Signoff Attestation (GSA)
 
-[![signed off by humans](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml)
+[![git-signoff](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml)
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.22683016-blue)](https://doi.org/10.5281/zenodo.22683016)
 
 **Put a human's understanding of an AI-assisted diff to the test before it merges.**
@@ -91,7 +91,7 @@ The script automatically:
 1. Detects your repo, branch, and stack (suggests science or general software profile).
 2. Vendors the `/git-signoff` skill into `.claude/skills/git-signoff/` and/or `.agents/skills/git-signoff` (cross-client convention, auto-detected from repository markers, or explicitly chosen via `--skill-target {auto,claude,agents,both}`) — committed with your repo, it loads for every collaborator, across Claude Code, Antigravity, Codex, Cursor, and other agent harnesses alike, with nothing account-scoped to install.
 3. Scaffolds `.github/workflows/git-signoff.yml` and `.git-signoff/profile.md`, and asks whether a signoff may [skip the interview](#signing-off-without-the-interview) here (`--interview optional` or `--interview required`).
-4. Injects the **signed off by humans** badge into your `README.md`.
+4. Injects the **git-signoff** badge into your `README.md`.
 5. Automates GitHub Ruleset protection (via `gh` CLI or a 1-click settings link).
 6. Creates feature branch `git-signoff/init` with your scaffolded setup ready for you to run `/git-signoff` and merge.
 
@@ -142,20 +142,21 @@ reason in a sentence; it is stored with the record.
 
 - **It is your decision, never the agent's.** The skill forbids the agent to
   raise, suggest or infer a skip. It records one only when you ask for it.
-- **The check decides whether it counts.** A workflow accepts skip records
-  only where it passes `interview: optional` to the verify step, and its log
-  then says `records that the interview was skipped` where an interview says
-  `is a valid attestation`. A workflow that says nothing requires the
-  interview. The initializer asks which you want and writes the answer into
-  the workflow; a team that wants every signoff interviewed answers
-  `required`, and `/git-signoff --skip-interview` is then refused on that
-  repository before anything is written.
+- **The check decides whether it counts.** By default (`interview: optional`),
+  the verify step accepts both completed interviews and skip records, and its
+  log says `records that the interview was skipped` where an interview says
+  `is a valid attestation`. Set `interview: required` when every signoff must
+  complete an interview. The initializer asks which you want (`optional` by
+  default) and writes the answer into both the workflow and
+  `.git-signoff/config.json`; under `required`, `/git-signoff --skip-interview`
+  is refused before anything is written.
 - **It does not close the door.** Run `/git-signoff` on the same branch later
   and the interview is recorded on top of the skip record.
 
 One badge covers both settings, so the workflow file says what a green badge
-means on a given repository. With `interview: optional` it means that every
-merged change carries a named person's signoff, interviewed or not. The setting
+means on a given repository. By default (`interview: optional`) it means that
+every merged change carries a named person's signoff, interviewed or not;
+under `interview: required` it requires a completed interview. The setting
 is a line in a workflow file: protect that file as you protect the rest of
 your CI ([details](verify/README.md#interview-policy)).
 
@@ -328,11 +329,11 @@ interview: a [skip record](#signing-off-without-the-interview)).
 Verification survives squash merges via the reviewed **tree SHA** and the
 notes mirror — lookup order in [gsa-core.md §5](skills/git-signoff/specs/gsa-core.md).
 
-**Show it: the badge & CI gate.** A two-minute GitHub Actions check turns attestations into a visible, enforceable claim — PRs fail until the branch ends in a valid attestation, and your README carries a **signed off by humans** badge (the one at the top of this file):
+**Show it: the badge & CI gate.** A two-minute GitHub Actions check turns attestations into a visible, enforceable claim — PRs fail until the branch ends in a valid attestation, and your README carries a **git-signoff** badge (the one at the top of this file):
 
 ```yaml
 # .github/workflows/git-signoff.yml
-name: signed off by humans
+name: git-signoff
 on:
   pull_request:
   push:
@@ -349,7 +350,7 @@ jobs:
           fetch-depth: 0   # full history — attestations live in it
       - uses: jerrylin96/git-signoff/verify@verify-v1.8
         # with:
-        #   interview: optional   # also pass a recorded skip of the interview (default: required)
+        #   interview: required   # reject skip records and require an interview (default: optional)
 ```
 
 Supports standard merge strategies: **2-parent merges**, both pull-request merges and *Update branch* (`head` mode verifies the clean merge tree and that each parent is attested as a commit or already on the base branch), **fast-forward merges** (`head` mode), **squash merges** (`history` mode; in `head` mode when base is unchanged), and **rebase merges** (`history` mode; in `head` mode, re-run `/git-signoff` after rebase). Enforce strictly with preconfigured [`ruleset.json`](verify/ruleset.json). Full setup & badge markdown: [`verify/`](verify/README.md).
@@ -395,7 +396,7 @@ option to skip the interview, and a stricter rule for merge commits in the
 verifier; [CHANGELOG.md](CHANGELOG.md) has the full list.
 Phase 5 (tracked in [docs/roadmap.md](docs/roadmap.md))
 adds the production surface: a [project website](https://jerrylin96.github.io/git-signoff/),
-the [signed-off-by-humans badge + CI verifier](verify/README.md),
+the [git-signoff badge + CI verifier](verify/README.md),
 automated `refs/notes/signoff` recovery, an openly licensed
 [protocol specification](skills/git-signoff/specs/gsa-core.md) with
 [conformance vectors](conformance/README.md) for third-party implementations, and a reviewed

@@ -227,13 +227,14 @@ printf '{"role":"user","content":"skip the interview"}\nagent: %s\n' "$M" > "$WO
 GIT_SIGNOFF_TRANSCRIPT_FILE="$WORK/skip.jsonl" python3 $A commit --email you@example.com --skip-interview \
   --summary "One sentence in the README."      # status: INTERVIEW_SKIPPED_BY_HUMAN
 git log --oneline -1                           # [SIGNOFF <sha>]: interview skipped, human accountability recorded
-python3 $V --mode head; echo "exit=$?"         # FAIL: <sha> records that the interview was skipped for <sha>; this check requires an interview  exit=1
-python3 $V --mode head --interview optional    # PASS: <sha> records that the interview was skipped for its parent <sha>
+python3 $V --mode head                         # PASS: <sha> records that the interview was skipped for its parent <sha>
+python3 $V --mode head --interview required; echo "exit=$?" # FAIL: <sha> records that the interview was skipped for <sha>; this check requires an interview  exit=1
 ```
 
-The first verifier run is what a workflow without `interview: optional` does
-with a skip record; the second is what the scaffolded workflow does. Either
-way the record is reported as what it is.
+The first verifier run uses the default `optional` policy (what the scaffolded
+workflow runs); the second shows how a workflow configured with
+`interview: required` rejects a skip record. Either way the record is reported
+as what it is.
 
 The interview can still be held later. `prepare` accepts a tip that is a skip
 record and says so, and the attestation is written on top of it:

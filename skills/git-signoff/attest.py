@@ -45,9 +45,10 @@ Commands:
       REASON, when given, as the paragraph. Only on the human's own explicit
       request. It takes no --level, --tradeoff or --risk (exit 2), needs the
       approval marker like any commit, and is refused (exit 2) where the
-      repository's config says "interview": "required". A check accepts a
-      skip record only where its workflow says so (verify_signoff.py
-      --interview optional). An interview can still be held afterwards:
+      repository's config says "interview": "required". Checks accept a skip
+      record by default (verify_signoff.py --interview optional) and reject it
+      where --interview required (or workflow interview: required) is set. An
+      interview can still be held afterwards:
       prepare accepts a tip that is a sound skip record, and the attestation
       is written on top of it.
   attest.py escrow-store TARGET --escrow-config FILE --transcript FILE
@@ -103,7 +104,7 @@ Repository config (.git-signoff/config.json, committed, written by init.py):
   {"interview": "required"}       commit --skip-interview is refused here.
   "optional", or no key, lets it write a skip record. This is early word for
   the person at the keyboard, not enforcement: what a check accepts is set in
-  its workflow, and a check that says nothing requires the interview.
+  its workflow (default: optional; set interview: required to reject skips).
 
 Reference precedence (the base the range is diffed against), in order:
   --reference; HEAD's upstream when it is a strict ancestor of HEAD (your own
@@ -180,6 +181,7 @@ import argparse  # noqa: E402
 import glob  # noqa: E402
 import hashlib  # noqa: E402
 import importlib.util  # noqa: E402
+import inspect  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
@@ -1859,9 +1861,11 @@ def _finish_escrow(result, opts, root, ref, reviewed, data, problem=None):
 
 def _self_check(verifier, root: str, target: str, skipped: bool) -> tuple[bool, list[str]]:
     """The verifier's verdict on what was just written. An interview
-    attestation is checked as every gate checks one by default, where an
-    interview is required; only a skip record is checked as a skip record."""
+    attestation must verify under the interview standard (allow_skipped=False);
+    only a skip record is checked with allow_skipped=True."""
     try:
+        if "allow_skipped" in inspect.signature(verifier.check_head).parameters:
+            return verifier.check_head(root, target, allow_skipped=skipped)
         return verifier.check_head(root, target, **({"allow_skipped": True} if skipped else {}))
     except SystemExit as exc:  # the verifier's git() raises SystemExit on git errors
         return False, [str(exc)]

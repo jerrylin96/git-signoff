@@ -84,19 +84,19 @@ or lower pass criteria:
 }
 
 # The workflow's name is what its badge says. One name serves both interview
-# settings, so it claims only what both deliver: a named human signed off.
-# Through init-v10 it was "attested by humans", which promises an interview
-# that a check accepting a recorded skip cannot promise.
-BADGE_NAME = "signed off by humans"
-LEGACY_BADGE_NAME = "attested by humans"
-# The alt text of a badge an earlier init wrote: the old name on an image of
+# settings (`optional` and `required`) without claiming more than the check
+# establishes. Earlier versions used "attested by humans" (through init-v10)
+# and "signed off by humans".
+BADGE_NAME = "git-signoff"
+LEGACY_BADGE_NAMES = ("signed off by humans", "attested by humans")
+# The alt text of a badge an earlier init wrote: an earlier name on an image of
 # this workflow's badge. Bytes, so a rewrite leaves line endings alone.
 _LEGACY_BADGE_ALT = re.compile(
-    rb"\[!\[" + LEGACY_BADGE_NAME.encode("ascii") + rb"\]\("
+    rb"\[!\[(?:" + b"|".join(re.escape(n.encode("ascii")) for n in LEGACY_BADGE_NAMES) + rb")\]\("
     rb"(?=https://github\.com/[^\s)]+/actions/workflows/git-signoff\.yml/badge\.svg\))"
 )
 
-WORKFLOW_TEMPLATE = """name: signed off by humans
+WORKFLOW_TEMPLATE = """name: git-signoff
 
 on:
   pull_request:
@@ -126,9 +126,9 @@ jobs:
 # default, and naming the default branch changes nothing.
 # The branch name is quoted wherever it is written: a plain YAML scalar such as
 # 1.10, 007 or True is a number or a boolean, not that branch.
-# interview: the action requires the interview when a workflow says nothing, so
-# the choice made at setup is written out either way. This line is what the
-# check accepts; the same word in .git-signoff/config.json is what attest.py
+# interview: the choice made at setup (`optional` by default, or `required`) is
+# written out explicitly in both the workflow and .git-signoff/config.json:
+# this line is what the check accepts, and the config key is what attest.py
 # offers the person signing off.
 
 INTERVIEW_SETTINGS = ("optional", "required")
@@ -244,10 +244,11 @@ VERIFY_ACTION = "jerrylin96/git-signoff/verify@"
 # the standard library), and it needs one fact from a workflow: what the step
 # that runs the verify action gives the `interview` input. The functions below
 # read block-style YAML by indentation, which is how workflows are written and
-# how init writes its own. What they cannot read (flow style, as in
-# `with: {interview: optional}`, an alias, a quoted key) they do not report,
-# and existing_interview_setting takes an input it was not shown for one that
-# was not given.
+# how init writes its own. Any construct inside a verify step or its `with:`
+# mapping that they cannot read (flow style such as `with: {interview: ...}`,
+# merge keys/aliases, quoted keys, or tab indentation) is flagged as unreadable
+# so existing_interview_setting fails closed to "required" instead of mistaking
+# an unread mapping for an omitted input.
 
 # A block scalar's header, `|` or `>`: all a key has for a value, or a list item by itself.
 _BLOCK_SCALAR = re.compile(r"(?:(?P<key>[^:]+):[ \t]+)?[|>][-+0-9]*(?:[ \t]+#.*)?")
@@ -323,10 +324,31 @@ def _keys_under(entries: list[tuple[int, str]], parent: int) -> list[tuple[str, 
     return keys
 
 
+def _unreadable_block(entries: list[tuple[int, str]], parent: int) -> bool:
+    """True when the block mapping under `parent` contains a construct
+    `_keys_under` cannot inspect cleanly: tab indentation, outdented entries,
+    quoted keys, flow mappings, or merge keys."""
+    first_col = None
+    for idx in range(parent + 1, len(entries)):
+        col, content = entries[idx]
+        if content.startswith("\t"):
+            return True
+        if col <= entries[parent][0]:
+            break
+        if first_col is None:
+            first_col = col
+        if col < first_col or (col == first_col and not _YAML_KEY.fullmatch(content)):
+            return True
+    return False
+
+
 def verify_step_interview_inputs(workflow: str) -> list[list[str]]:
     """For each step of `workflow` (its text) that runs the verify action, the
     values its `with:` block gives the `interview` input: none when the step
-    leaves the input out, more than one only in a file GitHub would refuse."""
+    leaves the input out, more than one only in a file GitHub would refuse.
+    A verify step or `with:` mapping this block reader cannot inspect (flow
+    style, quoted keys, merge keys, or tab indentation) is recorded as `[""]`
+    so callers fail closed instead of treating it as omitting the input."""
     entries = _yaml_entries(workflow)
     steps = []
     for index, (_, content) in enumerate(entries):
@@ -335,15 +357,20 @@ def verify_step_interview_inputs(workflow: str) -> list[list[str]]:
         keys = _keys_under(entries, index)
         if not any(key == "uses" and _yaml_scalar(value).lower().startswith(VERIFY_ACTION) for key, value, _ in keys):
             continue
-        steps.append(
-            [
-                _yaml_scalar(value)
-                for key, _, at in keys
-                if key == "with"
-                for name, value, _ in _keys_under(entries, at)
-                if name == "interview"
-            ]
-        )
+        if _unreadable_block(entries, index):
+            steps.append([""])
+            continue
+        given: list[str] = []
+        for key, with_value, at in keys:
+            if key != "with":
+                continue
+            if _yaml_scalar(with_value) or _unreadable_block(entries, at):
+                given.append("")
+                continue
+            for name, value, _ in _keys_under(entries, at):
+                if name == "interview":
+                    given.append(_yaml_scalar(value))
+        steps.append(given)
     return steps
 
 
@@ -363,22 +390,21 @@ def setup_base(repo_root: Path, integration_branch: str) -> Optional[str]:
 
 def existing_interview_setting(repo_root: Path, base: Optional[str] = None) -> Optional[str]:
     """What the check already installed here does with a skip record: None when
-    there is no workflow (a first install), "optional" when the workflow says
-    so, "required" otherwise. A workflow that says nothing requires the
-    interview, which is every install from before the option existed, so
-    running init again never starts accepting skip records unasked.
+    there is no workflow (a first install), "optional" when every verify step
+    either omits `interview` (using the action's `optional` default) or sets
+    `interview: optional`, and "required" otherwise (explicit `required`,
+    unreadable/flow-style `with:`, invalid values, or no verify step).
 
-    The workflow says so where the step that runs the verify action gives it
-    `interview: optional` in its `with:` block, and every such step does
-    (verify_step_interview_inputs). The same words anywhere else are not the
-    check's setting: another step's input, a script, a comment.
+    The setting is read strictly from the `with:` block of steps that run the
+    verify action (verify_step_interview_inputs). The same words anywhere else
+    are not the check's setting: another step's input, a script, a comment.
 
     `base` is the revision the setup branch starts from (setup_base), and the
     workflow is read from that commit. The checkout may be on any branch: one
-    cut before the install has no workflow and would pass for a first
-    install. Without `base` the checkout is all there is to read. A workflow
-    that cannot be read requires the interview; not knowing is not a first
-    install."""
+    cut before the install has no workflow and would pass for a first install,
+    losing an explicit `interview: required` policy. Without `base` the
+    checkout is all there is to read. A workflow that cannot be read fails
+    closed to "required"; not knowing is not a first install."""
     if base:
         listed = subprocess.run(["git", "ls-tree", base, "--", WORKFLOW_RELPATH], cwd=repo_root, capture_output=True)
         if listed.returncode != 0:
@@ -402,8 +428,9 @@ def existing_interview_setting(repo_root: Path, base: Optional[str] = None) -> O
     except UnicodeDecodeError:
         return "required"
     steps = verify_step_interview_inputs(text)
-    says_optional = bool(steps) and all(given and set(given) == {"optional"} for given in steps)
-    return "optional" if says_optional else "required"
+    if not steps:
+        return "required"
+    return "optional" if all(not given or given == ["optional"] for given in steps) else "required"
 
 
 @dataclass
@@ -972,8 +999,8 @@ def inject_readme_badge(repo_root: Path, slug: str) -> Path:
         repointed = raw_bytes.replace(b"actions/workflows/signoff.yml", b"actions/workflows/git-signoff.yml")
         readme.write_bytes(_rename_legacy_badge(repointed))
         return readme
-    if BADGE_NAME in text or LEGACY_BADGE_NAME in text:
-        return readme  # a hand-written badge or mention; never inject a second one
+    if f"![{BADGE_NAME}](" in text or any(legacy in text for legacy in LEGACY_BADGE_NAMES):
+        return readme  # a hand-written badge or legacy mention; never inject a second one
         
     is_crlf = b"\r\n" in raw_bytes
     newline = "\r\n" if is_crlf else "\n"
@@ -1553,9 +1580,9 @@ def run_init(
     # written to both places that read it (the workflow and the config). The
     # word offered is what the repository does today, on the commit the setup
     # branch will start from: a workflow already installed there keeps its
-    # setting, and one that says nothing requires the interview. An answer
-    # that is neither word stops the run. It is not read as the default, which
-    # on a first install lets the interview be skipped.
+    # setting (`optional` when omitted, `required` when set so), and on a first
+    # install the default is `optional`. An answer that is neither word stops
+    # the run.
     if interview:
         chosen_interview = interview
     else:

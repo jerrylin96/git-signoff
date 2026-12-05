@@ -137,15 +137,14 @@ dogfoods via symlinks at both `.claude/skills/git-signoff` and
 for this repo only.
 
 **Migration note (2026-12, `init-v11`):** re-running the initializer rewrites
-`.github/workflows/git-signoff.yml` under the name `signed off by humans`
-(what the badge shows; the alt text of a badge the initializer wrote is
-renamed with it), pins `verify@verify-v1.8` and `recover@verify-v1.8`, and
-gives the verify step two inputs: `trusted-branches`, naming the integration
-branch, and `interview`. `.git-signoff/config.json` gains the same
-`"interview"` setting. Over an install from before this version the setting
-is `required` unless you choose `optional` (at the prompt, or with
-`--interview optional`), so the check keeps rejecting a recorded skip of the
-interview until you say otherwise. `verify-v1.8` closes a pull-request gate
+`.github/workflows/git-signoff.yml` under the name `git-signoff` (what the
+badge shows; the alt text of a badge the initializer wrote under an earlier
+name is renamed with it), pins `verify@verify-v1.8` and `recover@verify-v1.8`,
+and gives the verify step two inputs: `trusted-branches`, naming the
+integration branch, and `interview` (`optional` by default, or `required` with
+`--interview required` / at the prompt). `.git-signoff/config.json` gains the
+same `"interview"` setting; an existing `interview: required` setting on the
+verify step is preserved on re-run. `verify-v1.8` closes a pull-request gate
 bypass in the merge-commit rule of `verify-v1.2` through `verify-v1.7`: no
 merge parent is trusted for its position any more, and each has to be
 attested as a commit or be part of the trusted base the action reads from

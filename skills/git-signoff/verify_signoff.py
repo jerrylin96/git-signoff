@@ -69,13 +69,13 @@ statements attached to the very object being verified.
   --interview {required,optional}   both modes: what a skip record is worth.
            A skip record (status INTERVIEW_SKIPPED_BY_HUMAN, gsa-core §2.2) is a
            human's recorded decision to sign off without an interview. With
-           `required`, the default, only an interview attestation satisfies the
-           check: a skip record is evidence of nothing, the commit that carries
-           it is an empty commit like any other, and a failure that found only
-           a skip record says so instead of calling it malformed. With
-           `optional` a skip record satisfies the check the way an attestation
-           does and is reported as a skip record. An interview attestation is
-           never hidden by a skip record of the same commit or tree (§5.2).
+           `optional`, the default, a skip record satisfies the check the way an
+           attestation does and is reported as a skip record. With `required`,
+           only an interview attestation satisfies the check: a skip record is
+           evidence of nothing, the commit that carries it is an empty commit
+           like any other, and a failure that found only a skip record says so
+           instead of calling it malformed. An interview attestation is never
+           hidden by a skip record of the same commit or tree (§5.2).
 
   --audit [COMMIT]   instead of a mode: is the local transcript the one an
            attestation names? The attestation is the one head mode reports for
@@ -170,7 +170,7 @@ REQUIRED_TRAILERS = (
 INTERVIEW_STATUSES = ("VERIFIED_BY_HUMAN", "VERIFIED_BY_HUMAN_NO_TRANSCRIPT_DIGEST")
 # A skip record (gsa-core §2.2): the named human signed off without an interview.
 # It is a valid payload, reported as what it is. Whether it satisfies a check is
-# the caller's policy (§5.2, --interview); by default it does not.
+# the caller's policy (§5.2, --interview); by default (optional) it does.
 SKIPPED_STATUS = "INTERVIEW_SKIPPED_BY_HUMAN"
 VALID_STATUSES = (*INTERVIEW_STATUSES, SKIPPED_STATUS)
 # Every trailer except Signoff-Tradeoff / Signoff-Risk carries exactly one value
@@ -623,7 +623,7 @@ class _HeadRun:
     and for every merge parent below it; `skipped` holds the commits that
     passed on a skip record, for the report."""
 
-    def __init__(self, repo, base, target, allow_skipped=False):
+    def __init__(self, repo, base, target, allow_skipped=True):
         self.repo = repo
         self.allow_skipped = allow_skipped
         self.skipped = set()
@@ -657,7 +657,7 @@ class _HeadRun:
         return _is_ancestor(self.repo, commit, self.sha)
 
 
-def check_head(repo, target, scan_refs=(), base=None, allow_skipped=False):
+def check_head(repo, target, scan_refs=(), base=None, allow_skipped=True):
     """PR-gate check: is `target` attested?
 
     An attestation commit attests its parent; any commit may be covered by a
@@ -673,9 +673,9 @@ def check_head(repo, target, scan_refs=(), base=None, allow_skipped=False):
     target by tree (verify-v1.5; see the module docstring for what that means).
     `base`: a revision whose history needs no attestation (see _HeadRun).
     `allow_skipped`: whether a skip record, the human's recorded decision to
-    sign off without an interview, satisfies the check (§5.2). Off, it is
-    evidence of nothing: the commit that carries one is an empty commit like
-    any other, and a failure that found only a skip record says so.
+    sign off without an interview, satisfies the check (§5.2; default True).
+    Off, it is evidence of nothing: the commit that carries one is an empty
+    commit like any other, and a failure that found only a skip record says so.
     Returns (passed, lines-to-print)."""
     commit = git(repo, "rev-parse", f"{target}^{{commit}}").stdout.strip()
     return _check_head(repo, target, scan_refs, _HeadRun(repo, base, commit, allow_skipped), 0)
@@ -870,8 +870,8 @@ def _check_head(repo, target, scan_refs, run, depth):
         return False, [
             f"FAIL: {commit[:7]} {what}; this check requires an interview",
             f"  {describe(trailers)}",
-            "  Run /git-signoff on this branch and answer the interview. A check that accepts skip records says so "
-            "in its workflow (interview: optional).",
+            "  Run /git-signoff on this branch and answer the interview, or configure "
+            "interview: optional if skip records should pass here.",
         ]
     if as_parent and not tree_only:
         tree_only = (_anchoring_note_attestation(repo, commit, tree) or (None,))[0]
@@ -894,14 +894,14 @@ def _describes_other_object(trailers, target):
     return f"attests commit {reviewed} / tree {declared_tree}, not the object it is attached to ({target[:7]})"
 
 
-def check_history(repo, ref, require, allow_skipped=False):
+def check_history(repo, ref, require, allow_skipped=True):
     """Repo-badge check: does ref's history carry valid attestations? Evidence is
     attestation commits reachable from ref and notes on objects reachable from
     ref (a commit, or the tree of a commit); nothing outside that history.
 
-    `allow_skipped`: whether a skip record counts (§5.2). Off, it is listed and
-    not counted. A reviewed commit that has an interview attestation and a
-    skip record counts once, as interviewed, under either policy."""
+    `allow_skipped`: whether a skip record counts (§5.2; default True). Off, it
+    is listed and not counted. A reviewed commit that has an interview
+    attestation and a skip record counts once, as interviewed, under either policy."""
     lines, interviewed, skipped = [], 0, 0
     seen = set()
     payloads = []
@@ -1491,10 +1491,10 @@ def main(argv=None):
     p.add_argument(
         "--interview",
         choices=("required", "optional"),
-        default="required",
+        default="optional",
         help="whether a skip record, a human's recorded decision to sign off without an interview (status "
-        f"{SKIPPED_STATUS}), satisfies the check: 'required' (default) accepts interview attestations only and "
-        "reports a skip record as one; 'optional' accepts skip records too",
+        f"{SKIPPED_STATUS}), satisfies the check: 'optional' (default) accepts both interview attestations and "
+        "skip records, reporting which was found; 'required' accepts interview attestations only",
     )
     p.add_argument("--version", action="version", version=f"verify_signoff.py {VERIFIER_PIN}")
     p.add_argument(

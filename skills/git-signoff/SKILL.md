@@ -345,10 +345,11 @@ or in the middle of one.
    ```
    Show the printed message. Say, once and plainly: the status records that
    the interview was skipped, under their email; and whether this
-   repository's check accepts that. It does only where
-   `.github/workflows/git-signoff.yml` passes `interview: optional` to the
-   verify step; a workflow that does not say so rejects the record, and they
-   should know before it is written. Leave `--summary` out when they gave no
+   repository's check accepts that. By default (`interview: optional`, or
+   when `interview` is omitted) the verify step accepts skip records and
+   reports them as skipped; if `.github/workflows/git-signoff.yml` sets
+   `interview: required`, the check rejects skip records, and they should
+   know before it is written. Leave `--summary` out when they gave no
    reason. Never write one for them.
 4. **Approval, marker, commit.** On their explicit approval of the message and
    the email, emit the approval marker as in Section 3 step 3, then run the
@@ -407,7 +408,7 @@ Signoff-Agent: harness=<HARNESS_ID>/<version|N/A> model=<model|unavailable> reas
 
 ## Verification & Debugging
 
-- `python3 .claude/skills/git-signoff/verify_signoff.py --mode head` — the PR-gate check CI runs, locally, on the attestation tip. It requires an interview unless told otherwise: add `--interview optional` to check as a workflow with `interview: optional` does, where a skip record passes and is reported as one.
+- `python3 .claude/skills/git-signoff/verify_signoff.py --mode head` — the PR-gate check CI runs, locally, on the attestation tip. By default (`--interview optional`) a skip record passes and is reported as one; add `--interview required` to require a completed interview.
 - `python3 .claude/skills/git-signoff/verify_signoff.py --audit HEAD [--export snapshot.jsonl]` — re-hash the local transcript against the trailers (`GIT_SIGNOFF_TRANSCRIPT_FILE=<file>` to audit an exported snapshot).
 - `attest.py prepare` in a scratch branch shows the resolved transcript adapter and whether its file is readable before an interview starts; `GIT_SIGNOFF_TRANSCRIPT_FILE=/path/to/transcript` overrides every harness adapter.
 - Wrong-file demonstration: point `GIT_SIGNOFF_TRANSCRIPT_FILE` at any transcript that does not contain this conversation's marker — `commit` exits 4 naming the file, its size, and the expected marker; nothing is committed.

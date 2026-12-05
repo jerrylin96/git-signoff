@@ -107,9 +107,17 @@ def test_a_skip_record_that_repeats_its_status_is_invalid():
 # --- head mode: the record at the tip ------------------------------------------
 
 
-def test_head_mode_does_not_accept_a_skip_record_unless_told_to(repo):
+def test_head_mode_accepts_a_skip_record_by_default(repo):
     reviewed, _, skip = sign(repo)
     ok, lines = verify_signoff.check_head(str(repo), "HEAD")
+    assert ok
+    assert lines[0] == f"PASS: {skip[:7]} records that the interview was skipped for its parent {reviewed[:7]}"
+    assert f"status={SKIPPED}" in lines[1]
+
+
+def test_head_mode_rejects_a_skip_record_where_the_interview_is_required(repo):
+    reviewed, _, skip = sign(repo)
+    ok, lines = verify_signoff.check_head(str(repo), "HEAD", allow_skipped=False)
     assert not ok
     assert lines[0] == (
         f"FAIL: {skip[:7]} records that the interview was skipped for {reviewed[:7]}; this check requires an interview"
@@ -117,14 +125,6 @@ def test_head_mode_does_not_accept_a_skip_record_unless_told_to(repo):
     assert f"status={SKIPPED}" in lines[1]
     assert "malformed" not in text_of(lines)
     assert "interview: optional" in text_of(lines)  # names the setting that would accept it
-
-
-def test_head_mode_accepts_a_skip_record_where_the_interview_is_optional(repo):
-    reviewed, _, skip = sign(repo)
-    ok, lines = verify_signoff.check_head(str(repo), "HEAD", allow_skipped=True)
-    assert ok
-    assert lines[0] == f"PASS: {skip[:7]} records that the interview was skipped for its parent {reviewed[:7]}"
-    assert f"status={SKIPPED}" in lines[1]
 
 
 @pytest.mark.parametrize("allow_skipped", [False, True])
@@ -162,9 +162,10 @@ def test_head_mode_an_interview_recorded_on_top_of_a_skip_record_passes(repo):
     range and its attestation sits on the skip record, which holds the same tree."""
     sign(repo)
     _, _, attestation = sign(repo, INTERVIEWED)
-    ok, lines = verify_signoff.check_head(str(repo), "HEAD")
-    assert ok
-    assert lines[0].startswith(f"PASS: {attestation[:7]} is a valid attestation of its parent")
+    for allow_skipped in (False, True):
+        ok, lines = verify_signoff.check_head(str(repo), "HEAD", allow_skipped=allow_skipped)
+        assert ok
+        assert lines[0].startswith(f"PASS: {attestation[:7]} is a valid attestation of its parent")
 
 
 def test_head_mode_a_skip_record_that_is_not_accepted_is_an_ordinary_empty_commit(repo):
@@ -172,7 +173,7 @@ def test_head_mode_a_skip_record_that_is_not_accepted_is_an_ordinary_empty_commi
     empty commit like any other: whatever covers its tree still covers it."""
     reviewed, tree, _ = sign(repo, INTERVIEWED)
     git(repo, "commit", "-q", "--allow-empty", "-m", record(sha(repo), tree))  # by hand: the helper would refuse
-    ok, lines = verify_signoff.check_head(str(repo), "HEAD")
+    ok, lines = verify_signoff.check_head(str(repo), "HEAD", allow_skipped=False)
     assert ok, lines
     assert "reviewed tree" in lines[0]
     assert f"reviewed={reviewed[:7]} status={INTERVIEWED}" in lines[1]
@@ -195,14 +196,14 @@ def test_head_mode_a_skip_note_covers_a_squash_merge_only_where_the_interview_is
     squashed = _squashed(repo, tmp_path)
     git(squashed, "notes", NOTES, "add", "-m", record(reviewed, tree), tree)
 
-    ok, lines = verify_signoff.check_head(str(squashed), "HEAD")
+    ok, lines = verify_signoff.check_head(str(squashed), "HEAD", allow_skipped=False)
     assert not ok
     assert lines[0] == (
         f"FAIL: {sha(squashed)[:7]} is covered only by a skip record (note on tree); this check requires an interview"
     )
     assert f"status={SKIPPED}" in lines[1]
 
-    ok, lines = verify_signoff.check_head(str(squashed), "HEAD", allow_skipped=True)
+    ok, lines = verify_signoff.check_head(str(squashed), "HEAD")
     assert ok
     assert lines[0] == f"PASS: {sha(squashed)[:7]} is covered by a skip record via note on tree"
     assert f"status={SKIPPED}" in lines[1]
@@ -231,13 +232,14 @@ def test_head_mode_an_interview_in_a_note_wins_over_a_skip_record_beside_it(
     assert f"status={interviewed}" in lines[1]
 
 
-def test_head_mode_a_skip_note_on_the_commit_does_not_hide_an_interview_note_on_its_tree(repo):
+@pytest.mark.parametrize("allow_skipped", [False, True])
+def test_head_mode_a_skip_note_on_the_commit_does_not_hide_an_interview_note_on_its_tree(repo, allow_skipped):
     """The commit's note is read before the tree's. A skip record found first
     must not end the search."""
     reviewed, tree = sha(repo), tree_of(repo)
     git(repo, "notes", NOTES, "add", "-m", record(reviewed, tree), reviewed)
     git(repo, "notes", NOTES, "add", "-m", record(reviewed, tree, INTERVIEWED), tree)
-    ok, lines = verify_signoff.check_head(str(repo), "HEAD")
+    ok, lines = verify_signoff.check_head(str(repo), "HEAD", allow_skipped=allow_skipped)
     assert ok, lines
     assert lines[0] == f"PASS: {reviewed[:7]} attested via note on tree"
 
@@ -266,11 +268,11 @@ def test_head_mode_a_merged_note_that_holds_a_skip_record_counts_as_a_skip_recor
     _merged_tree_note(squashed, tree, record(reviewed, tree, by="one@example.com"),
                       record(again, tree, INTERVIEWED, by="two@example.com"))
 
-    ok, lines = verify_signoff.check_head(str(squashed), "HEAD")
+    ok, lines = verify_signoff.check_head(str(squashed), "HEAD", allow_skipped=False)
     assert not ok
     assert "is covered only by a skip record (note on tree (cat_sort_uniq-merged))" in lines[0]
 
-    ok, lines = verify_signoff.check_head(str(squashed), "HEAD", allow_skipped=True)
+    ok, lines = verify_signoff.check_head(str(squashed), "HEAD")
     assert ok
     assert "is covered by a skip record via note on tree (cat_sort_uniq-merged)" in lines[0]
 
@@ -283,13 +285,13 @@ def test_head_mode_a_skip_record_in_the_history_covers_a_later_empty_commit_only
     git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
     tip = sha(repo)
 
-    ok, lines = verify_signoff.check_head(str(repo), "HEAD")
+    ok, lines = verify_signoff.check_head(str(repo), "HEAD", allow_skipped=False)
     assert not ok
     assert lines[0] == (
         f"FAIL: {tip[:7]} is covered only by a skip record (commit {skip[:7]}); this check requires an interview"
     )
 
-    ok, lines = verify_signoff.check_head(str(repo), "HEAD", allow_skipped=True)
+    ok, lines = verify_signoff.check_head(str(repo), "HEAD")
     assert ok
     assert lines[0] == f"PASS: {tip[:7]} is covered by a skip record via commit {skip[:7]} (reviewed tree)"
     assert f"reviewed={reviewed[:7]} status={SKIPPED}" in lines[1]
@@ -301,7 +303,7 @@ def test_head_mode_the_log_lookup_reports_the_interview_when_a_newer_skip_record
     reviewed, tree, attestation = sign(repo, INTERVIEWED)
     git(repo, "commit", "-q", "--allow-empty", "-m", record(sha(repo), tree))
     git(repo, "commit", "-q", "--allow-empty", "-m", "run CI again")
-    ok, lines = verify_signoff.check_head(str(repo), "HEAD", allow_skipped=True)
+    ok, lines = verify_signoff.check_head(str(repo), "HEAD")
     assert ok
     assert f"attested via commit {attestation[:7]} (reviewed tree)" in lines[0]
     assert f"status={INTERVIEWED}" in lines[1]
@@ -320,11 +322,11 @@ def test_head_mode_a_skip_record_on_a_scanned_ref_covers_a_squash_merge_only_whe
     assert tree_of(repo) == tree
     scan = ("refs/remotes/pull/7/head",)
 
-    ok, lines = verify_signoff.check_head(str(repo), "HEAD", scan)
+    ok, lines = verify_signoff.check_head(str(repo), "HEAD", scan, allow_skipped=False)
     assert not ok
     assert "is covered only by a skip record (" in lines[0]
 
-    ok, lines = verify_signoff.check_head(str(repo), "HEAD", scan, allow_skipped=True)
+    ok, lines = verify_signoff.check_head(str(repo), "HEAD", scan)
     assert ok
     assert "is covered by a skip record via" in lines[0] and "refs/remotes/pull/7/head" in lines[0]
 
@@ -336,14 +338,14 @@ def test_head_mode_a_merge_of_a_skipped_branch_passes_only_where_the_interview_i
     reviewed, _, skip = sign(repo)
     merged = merge(repo, "main", "feature", "Merge pull request #1")
 
-    ok, lines = verify_signoff.check_head(str(repo), merged, base=before)
+    ok, lines = verify_signoff.check_head(str(repo), merged, base=before, allow_skipped=False)
     assert not ok
     assert lines[0] == f"FAIL: merge commit {merged[:7]} parent {skip[:7]} is neither attested nor part of base {before[:7]}"
     assert lines[1] == (
         f"  FAIL: {skip[:7]} records that the interview was skipped for {reviewed[:7]}; this check requires an interview"
     )
 
-    ok, lines = verify_signoff.check_head(str(repo), merged, base=before, allow_skipped=True)
+    ok, lines = verify_signoff.check_head(str(repo), merged, base=before)
     assert ok, lines
     assert lines[0] == f"PASS: merge commit {merged[:7]} is a clean merge of {before[:7]} (in base {before[:7]}) and {skip[:7]} (interview skipped)"
     assert lines[1] == f"  PASS: {skip[:7]} records that the interview was skipped for its parent {reviewed[:7]}"
@@ -359,9 +361,9 @@ def _one_interview_one_skip(repo):
     return interviewed, skipped, skip
 
 
-def test_history_mode_does_not_count_skip_records_unless_told_to(repo):
+def test_history_mode_does_not_count_skip_records_where_the_interview_is_required(repo):
     _, skipped, skip = _one_interview_one_skip(repo)
-    ok, lines = verify_signoff.check_history(str(repo), "HEAD", require=1)
+    ok, lines = verify_signoff.check_history(str(repo), "HEAD", require=1, allow_skipped=False)
     assert ok
     assert lines[0] == (
         "PASS: 1 valid attestation(s) in HEAD history (1 skip record(s) not counted: this check requires an interview)"
@@ -369,7 +371,7 @@ def test_history_mode_does_not_count_skip_records_unless_told_to(repo):
     assert f"  skip record, not counted (commit {skip[:7]}): reviewed={skipped[:7]} status={SKIPPED} by=tester@example.com" in lines
     assert "invalid" not in text_of(lines)
 
-    ok, lines = verify_signoff.check_history(str(repo), "HEAD", require=2)
+    ok, lines = verify_signoff.check_history(str(repo), "HEAD", require=2, allow_skipped=False)
     assert not ok
     assert lines[0] == (
         "FAIL: 1 valid attestation(s) in HEAD history "
@@ -377,9 +379,9 @@ def test_history_mode_does_not_count_skip_records_unless_told_to(repo):
     )
 
 
-def test_history_mode_counts_skip_records_where_the_interview_is_optional(repo):
+def test_history_mode_counts_skip_records_by_default(repo):
     _, skipped, skip = _one_interview_one_skip(repo)
-    ok, lines = verify_signoff.check_history(str(repo), "HEAD", require=2, allow_skipped=True)
+    ok, lines = verify_signoff.check_history(str(repo), "HEAD", require=2)
     assert ok
     assert lines[0] == "PASS: 2 valid attestation(s) in HEAD history (1 with the interview skipped)"
     assert f"  valid (commit {skip[:7]}): reviewed={skipped[:7]} status={SKIPPED} by=tester@example.com" in lines
@@ -417,14 +419,14 @@ def test_history_mode_a_merged_note_that_holds_a_skip_record_counts_as_skipped(r
     _merged_tree_note(repo, tree, record(first, tree, by="one@example.com"),
                       record(second, tree, INTERVIEWED, by="two@example.com"))
 
-    ok, lines = verify_signoff.check_history(str(repo), "HEAD", require=1)
+    ok, lines = verify_signoff.check_history(str(repo), "HEAD", require=1, allow_skipped=False)
     assert not ok
     assert lines[0] == (
         "FAIL: 0 valid attestation(s) in HEAD history "
         "(required 1; 2 skip record(s) not counted: this check requires an interview)"
     )
 
-    ok, lines = verify_signoff.check_history(str(repo), "HEAD", require=2, allow_skipped=True)
+    ok, lines = verify_signoff.check_history(str(repo), "HEAD", require=2)
     assert ok
     assert lines[0] == "PASS: 2 valid attestation(s) in HEAD history (2 with the interview skipped)"
 
@@ -432,19 +434,21 @@ def test_history_mode_a_merged_note_that_holds_a_skip_record_counts_as_skipped(r
 # --- the command line --------------------------------------------------------------
 
 
-def test_the_command_line_requires_an_interview_unless_it_is_told_otherwise(repo, capsys):
+def test_the_command_line_accepts_skip_records_by_default_and_rejects_them_when_required(repo, capsys):
     sign(repo)
-    assert verify_signoff.main(["--repo", str(repo)]) == 1
-    assert "this check requires an interview" in capsys.readouterr().out
+    assert verify_signoff.main(["--repo", str(repo)]) == 0
+    assert "records that the interview was skipped" in capsys.readouterr().out
     assert verify_signoff.main(["--repo", str(repo), "--interview", "required"]) == 1
-    capsys.readouterr()
+    assert "this check requires an interview" in capsys.readouterr().out
     assert verify_signoff.main(["--repo", str(repo), "--interview", "optional"]) == 0
     assert "records that the interview was skipped" in capsys.readouterr().out
 
 
 def test_the_command_line_applies_the_policy_in_history_mode(repo, capsys):
     sign(repo)
-    assert verify_signoff.main(["--repo", str(repo), "--mode", "history"]) == 1
+    assert verify_signoff.main(["--repo", str(repo), "--mode", "history"]) == 0
+    assert "1 valid attestation(s)" in capsys.readouterr().out
+    assert verify_signoff.main(["--repo", str(repo), "--mode", "history", "--interview", "required"]) == 1
     assert "0 valid attestation(s)" in capsys.readouterr().out
     assert verify_signoff.main(["--repo", str(repo), "--mode", "history", "--interview", "optional"]) == 0
     assert "1 valid attestation(s)" in capsys.readouterr().out
@@ -598,7 +602,7 @@ def test_audit_of_a_commit_checks_the_interview_wherever_a_skip_record_is_found_
     (skip_file, skip_bytes), (held_file, held_bytes) = _two_transcripts(tmp_path)
     where = arrange(repo, skip_bytes, held_bytes)
 
-    passed, gate = verify_signoff.check_head(str(repo), "HEAD")  # an interview is required, and there is one
+    passed, gate = verify_signoff.check_head(str(repo), "HEAD", allow_skipped=False)  # an interview is required, and there is one
     assert passed, gate
 
     monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(held_file))
@@ -760,11 +764,11 @@ def test_commit_skip_interview_writes_a_skip_record(scratch_repo, tmp_path, monk
     for noted in (reviewed, tree):
         assert git(scratch_repo, "notes", "--ref=signoff", "show", noted).stdout.rstrip("\n") == message.rstrip("\n")
 
-    # the independent verifier: a skip record, accepted only where the check says so
+    # the independent verifier: accepted by default, rejected where an interview is required
     ok, lines = verify_signoff.check_head(str(scratch_repo), "HEAD")
-    assert not ok and "this check requires an interview" in lines[0]
-    ok, lines = verify_signoff.check_head(str(scratch_repo), "HEAD", allow_skipped=True)
     assert ok, lines
+    ok, lines = verify_signoff.check_head(str(scratch_repo), "HEAD", allow_skipped=False)
+    assert not ok and "this check requires an interview" in lines[0]
 
 
 def test_commit_skip_interview_takes_the_humans_reason_as_the_paragraph(scratch_repo, tmp_path, monkeypatch, capsys):
@@ -820,7 +824,7 @@ def test_commit_skip_interview_without_a_transcript_needs_the_acknowledgement(sc
     assert code == 0, err
     assert data["status"] == SKIPPED
     assert data["transcript_digest"] == "unavailable" and data["transcript_bytes"] == "unavailable"
-    ok, lines = verify_signoff.check_head(str(scratch_repo), "HEAD", allow_skipped=True)
+    ok, lines = verify_signoff.check_head(str(scratch_repo), "HEAD")
     assert ok, lines
 
 
@@ -911,7 +915,7 @@ def test_an_interview_can_follow_a_skip_record(scratch_repo, tmp_path, monkeypat
     assert code == 0, err
     assert data["status"] == INTERVIEWED
     assert sha(scratch_repo, "HEAD~1") == skip
-    ok, lines = verify_signoff.check_head(str(scratch_repo), "HEAD")  # the default: an interview is required
+    ok, lines = verify_signoff.check_head(str(scratch_repo), "HEAD", allow_skipped=False)  # passes even where an interview is required
     assert ok, lines
 
 
@@ -995,7 +999,7 @@ def test_a_reviewer_can_interview_a_branch_that_ends_in_a_skip_record(lab, tmp_p
     tip = git(origin, "rev-parse", "refs/heads/feature").stdout.strip()
     assert tip == data["attestation_sha"] and git(origin, "rev-parse", f"{tip}~1").stdout.strip() == skip
     git(author, "fetch", "-q", "origin")
-    ok, lines = verify_signoff.check_head(str(author), "origin/feature")
+    ok, lines = verify_signoff.check_head(str(author), "origin/feature", allow_skipped=False)
     assert ok, lines
 
 
@@ -1025,9 +1029,9 @@ def test_a_skip_record_can_be_written_for_a_branch_from_another_checkout(lab, tm
 
     git(author, "fetch", "-q", "origin")
     ok, lines = verify_signoff.check_head(str(author), "origin/feature")
-    assert not ok and "this check requires an interview" in lines[0]
-    ok, lines = verify_signoff.check_head(str(author), "origin/feature", allow_skipped=True)
     assert ok, lines
+    ok, lines = verify_signoff.check_head(str(author), "origin/feature", allow_skipped=False)
+    assert not ok and "this check requires an interview" in lines[0]
 
 
 def test_targets_lists_a_skipped_branch_only_where_the_repository_requires_the_interview(lab, tmp_path, monkeypatch, capsys):
@@ -1108,9 +1112,11 @@ def test_an_interview_that_follows_a_published_skip_record_survives_a_squash_mer
     assert not ok, "without the notes nothing covers the squash commit"
 
     git(third, "fetch", "-q", "origin", "refs/notes/signoff:refs/notes/signoff")
-    ok, lines = verify_signoff.check_head(str(third), "HEAD")  # the default: an interview is required, no refs scanned
+    ok, lines = verify_signoff.check_head(str(third), "HEAD", allow_skipped=False)  # strict policy: interview required, no refs scanned
     assert ok, lines
     assert "skipped" not in text_of(lines)
+    ok_default, lines_default = verify_signoff.check_head(str(third), "HEAD")
+    assert ok_default and "skipped" not in text_of(lines_default)
 
     monkeypatch.setenv("GIT_SIGNOFF_TRANSCRIPT_FILE", str(held))
     ok, lines = verify_signoff.check_audit(str(third), "HEAD")
