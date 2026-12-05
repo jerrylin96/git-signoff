@@ -5,7 +5,7 @@ the composite action (`verify-vX.Y`) and the initializer (`init-vN`) never
 move and are listed with the release that introduced them. Dates are the tag
 dates on `origin`.
 
-## v0.6.0 — 2026-12-04 (`verify-v1.8`, `init-v11`, spec 3.9.0, escrow spec 1.0.2)
+## v0.6.0 — 2026-12-05 (`verify-v1.8`, `init-v11`, spec 3.9.0, escrow spec 1.0.2)
 
 - **Security:** closed a pull-request gate bypass in head mode's merge-commit
   rule, present since `verify-v1.2` (issue class: a merge-commit check that
