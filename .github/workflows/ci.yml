@@ -26,6 +26,9 @@ jobs:
       - name: Install
         run: pip install pytest ruff
 
+      - name: Install age for escrow integration tests
+        run: sudo apt-get update -qq && sudo apt-get install -y age
+
       - name: Lint
         run: ruff check .
 

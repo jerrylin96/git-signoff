@@ -8,11 +8,13 @@ without the claim it makes being true is a security issue:
 - The verifier (`skills/git-signoff/verify_signoff.py`, the `verify/` action)
   accepting an attestation it should reject — a trailer-injection path, an
   anchoring rule that covers a commit or tree it should not, a merge-commit
-  check that lets unreviewed changes through.
+  check that lets unreviewed changes through, a recorded skip of the
+  interview satisfying a check that requires the interview.
 - The producer (`skills/git-signoff/attest.py`) writing an attestation it
-  should refuse — free text that becomes a second trailer, a status not
-  derived from the transcript bytes, a transcript snapshot that is not this
-  conversation's (the approval marker exists to close that).
+  should refuse — free text that becomes a second trailer, an interview
+  status not derived from the transcript bytes, the skip status without
+  `--skip-interview`, a transcript snapshot that is not this conversation's
+  (the approval marker exists to close that).
 - The initializer (`init.py`) writing outside the repository, through a
   symlink, or over user content.
 - Anything that exposes transcript contents beyond the reviewer's machine

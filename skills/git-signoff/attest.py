@@ -25,10 +25,12 @@ Commands:
       List branches awaiting review: fetched remote branches not merged into
       the integration branch (or REF), excluding the integration branch and
       tips that are already attestations, most recent first, ten by default.
+      Where the repository requires the interview (config, below), a tip that
+      is a skip record still awaits one and is listed.
   attest.py commit   --email EMAIL --level {cursory,standard,skeptical}
                      [--tradeoff T]... [--risk R]... [--summary TEXT]
                      [--model ID] [--reference REF] [--ack-no-transcript]
-                     [--no-sign] [--dry-run] [--no-push] [--json]
+                     [--no-sign] [--dry-run] [--no-push] [--escrow-config FILE] [--json]
       Attest exactly the state prepare recorded (refusing if HEAD, the tree,
       or the profile changed since), snapshot the transcript, require the
       approval marker, derive the status, write the empty attestation commit
@@ -37,6 +39,22 @@ Commands:
       target) the commit object is built with commit-tree, self-checked,
       the notes are pushed, and only then is the object pushed to
       origin/BRANCH under a lease on the reviewed SHA; no local ref moves.
+  attest.py commit   --email EMAIL --skip-interview [--summary REASON] [...]
+      Write a skip record instead: the same commit and notes, with the status
+      INTERVIEW_SKIPPED_BY_HUMAN, no Signoff-Tradeoff or Signoff-Risk, and
+      REASON, when given, as the paragraph. Only on the human's own explicit
+      request. It takes no --level, --tradeoff or --risk (exit 2), needs the
+      approval marker like any commit, and is refused (exit 2) where the
+      repository's config says "interview": "required". Checks accept a skip
+      record by default (verify_signoff.py --interview optional) and reject it
+      where --interview required (or workflow interview: required) is set. An
+      interview can still be held afterwards:
+      prepare accepts a tip that is a sound skip record, and the attestation
+      is written on top of it.
+  attest.py escrow-store TARGET --escrow-config FILE --transcript FILE
+  attest.py escrow-recover TARGET --escrow-config FILE --identity FILE [--output FILE]
+      Archive a verified transcript prefix or recover it with an authorized
+      age identity. See ESCROW.md for configuration and failure recovery.
   attest.py marker   [--reference REF]
       Reprint the recorded approval marker. Read-only: no record, or a
       record that no longer matches HEAD, is exit 3 — only `prepare` starts
@@ -52,7 +70,8 @@ Exit codes:
   3  stale or dirty: no preparation record (prepare has not run), HEAD or its
      tree moved since prepare, the interview profile changed since prepare,
      unstaged / staged changes, HEAD is already an attestation commit
-     (nothing new to attest), or — target mode — origin/BRANCH moved since
+     (nothing new to attest; a skip record is the exception for an interview,
+     never for a second skip), or — target mode — origin/BRANCH moved since
      prepare or the lease push was rejected (the notes published just before
      it stand: they describe the reviewed commit and tree truthfully)
   4  transcript problem: unresolvable without --ack-no-transcript, or the
@@ -81,6 +100,11 @@ Repository config (.git-signoff/config.json, committed, written by init.py):
 
   {"integration_branch": "dev"}   the branch pull requests merge into. Read as
   the fallback reference (below) and to recognise when HEAD *is* that branch.
+
+  {"interview": "required"}       commit --skip-interview is refused here.
+  "optional", or no key, lets it write a skip record. This is early word for
+  the person at the keyboard, not enforcement: what a check accepts is set in
+  its workflow (default: optional; set interview: required to reject skips).
 
 Reference precedence (the base the range is diffed against), in order:
   --reference; HEAD's upstream when it is a strict ancestor of HEAD (your own
@@ -157,17 +181,19 @@ import argparse  # noqa: E402
 import glob  # noqa: E402
 import hashlib  # noqa: E402
 import importlib.util  # noqa: E402
+import inspect  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
 import subprocess  # noqa: E402
 import time  # noqa: E402
+import uuid  # noqa: E402
 from dataclasses import asdict, dataclass, field  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
 from pathlib import Path  # noqa: E402
 from typing import Mapping, Protocol  # noqa: E402
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 SPEC_VERSION = "1.0"
 NOTES_REF = "refs/notes/signoff"
 NOTES_TRACKING_REF = "refs/notes/signoff-remote"
@@ -179,6 +205,12 @@ TARGETS_DEFAULT_LIMIT = 10
 RECORD_VERSION = 1
 STATUS_VERIFIED = "VERIFIED_BY_HUMAN"
 STATUS_NO_DIGEST = "VERIFIED_BY_HUMAN_NO_TRANSCRIPT_DIGEST"
+# A skip record (gsa-core §2.2): the human asked to sign off without an
+# interview. Written only by `commit --skip-interview`, never derived.
+STATUS_SKIPPED = "INTERVIEW_SKIPPED_BY_HUMAN"
+SUBJECT_INTERVIEW = "human comprehension and risk attestation"
+SUBJECT_SKIPPED = "interview skipped, human accountability recorded"
+INTERVIEW_SETTINGS = ("required", "optional")
 UNAVAILABLE = "unavailable"
 LEVELS = ("cursory", "standard", "skeptical")
 MODES = ("attest", "practice", "explain")
@@ -790,6 +822,9 @@ def read_config(root: str) -> dict:
     branch = data.get("integration_branch")
     if branch is not None and (not isinstance(branch, str) or not BRANCH_NAME_RE.match(branch)):
         raise AttestError(EXIT_USAGE, f"{CONFIG_RELPATH}: integration_branch must be a branch name, got {branch!r}.")
+    interview = data.get("interview")
+    if interview is not None and not (isinstance(interview, str) and interview in INTERVIEW_SETTINGS):
+        raise AttestError(EXIT_USAGE, f'{CONFIG_RELPATH}: interview must be "required" or "optional", got {interview!r}.')
     return data
 
 
@@ -840,6 +875,27 @@ def fetch_target(repo: GitRepo, target: str) -> str:
 def _is_attestation_commit(repo: GitRepo, sha: str) -> bool:
     subject = repo.git("log", "-1", "--format=%s", sha, check=False).stdout.strip()
     return bool(ATTESTATION_SUBJECT_RE.match(subject))
+
+
+def _skip_record_at(root: str, sha: str) -> str | None:
+    """A sentence about `sha` when it is a sound skip record for its parent,
+    else None. Sound is the verifier's word for it: a skip record it rejects,
+    as a failed rollback leaves behind, is no base for anything."""
+    verifier = load_verifier()
+    try:
+        own = verifier.own_attestation(root, sha)
+    except SystemExit:  # the verifier's git() raises it on a git failure
+        return None
+    if not own:
+        return None
+    trailers, parent, problems = own
+    if problems or not verifier.is_skip_record(trailers):
+        return None
+    who = ", ".join(trailers.get("Signoff-Verified-By", ["someone"]))
+    return (
+        f"{sha[:7]} is a skip record: {who} skipped the interview for {parent[:7]}. An interview started here covers "
+        "the same range, and its attestation is written on top of that record."
+    )
 
 
 def _range_is_empty(repo: GitRepo, reference: str, reviewed: str) -> bool:
@@ -982,11 +1038,14 @@ def prepare(
             )
         reviewed = fetch_target(repo, target)
         if _is_attestation_commit(repo, reviewed):
-            raise AttestError(
-                EXIT_STALE,
-                f"{TARGET_REMOTE}/{target} already ends in an attestation commit ({reviewed[:7]}); there is nothing "
-                "new to attest. If the branch changed since, its author must push the new commits first.",
-            )
+            over_skip = _skip_record_at(root, reviewed)
+            if not over_skip:
+                raise AttestError(
+                    EXIT_STALE,
+                    f"{TARGET_REMOTE}/{target} already ends in an attestation commit ({reviewed[:7]}); there is nothing "
+                    "new to attest. If the branch changed since, its author must push the new commits first.",
+                )
+            warnings.append(over_skip)
         ref = _resolve_reference(
             repo, reference, reviewed, warnings, integration, integration_source, branch_name=target, skip_upstream=True
         )
@@ -1002,13 +1061,19 @@ def prepare(
         # state a failed rollback leaves behind: a rejected attestation commit at
         # HEAD. Re-running from Section 1 here would attest *that* commit and the
         # verifier would pass it. Stop instead.
-        parent = repo.git("rev-parse", f"{reviewed}~1", check=False).stdout.strip()
-        raise AttestError(
-            EXIT_STALE,
-            f"HEAD {reviewed[:7]} is already an attestation commit ({subject[:40]}...) on top of {parent[:7]}; "
-            "there is nothing new to attest. If it was left behind by a failed rollback, remove it with "
-            "`git reset --soft HEAD~1` and re-run; if it is a valid attestation, the branch is done.",
-        )
+        # The one exception is a sound skip record: nobody was interviewed about
+        # the range it covers, so an interview may still be held. Its attestation
+        # sits on the skip record, which holds the same tree.
+        over_skip = _skip_record_at(root, reviewed)
+        if not over_skip:
+            parent = repo.git("rev-parse", f"{reviewed}~1", check=False).stdout.strip()
+            raise AttestError(
+                EXIT_STALE,
+                f"HEAD {reviewed[:7]} is already an attestation commit ({subject[:40]}...) on top of {parent[:7]}; "
+                "there is nothing new to attest. If it was left behind by a failed rollback, remove it with "
+                "`git reset --soft HEAD~1` and re-run; if it is a valid attestation, the branch is done.",
+            )
+        warnings.append(over_skip)
     check_clean_tree(repo)
 
     ref = _resolve_reference(repo, reference, reviewed, warnings, integration, integration_source)
@@ -1215,8 +1280,11 @@ def list_targets(root: str, reference: str | None = None, limit: int | None = TA
             skipped["merged"] += 1
             continue
         if ATTESTATION_SUBJECT_RE.match(subject):
-            skipped["attested"] += 1
-            continue
+            # Where the repository requires the interview, a branch that ends in
+            # a skip record still awaits one.
+            if not (config.get("interview") == "required" and _skip_record_at(root, sha)):
+                skipped["attested"] += 1
+                continue
         ahead = repo.git("rev-list", "--count", f"{base_sha}..{sha}", check=False).stdout.strip() or "?"
         candidates.append({"branch": name, "sha": sha, "short_sha": sha[:7], "date": date, "ahead": int(ahead) if ahead.isdigit() else None, "subject": subject})
     total = len(candidates)
@@ -1380,12 +1448,13 @@ def reject_unsafe_text(name: str, value: str, *, multiline: bool = False) -> Non
 
 
 def agent_provenance(
-    env: Mapping[str, str], data: bytes | None, level: str, profile: ProfileResolution, model_override: str | None
+    env: Mapping[str, str], data: bytes | None, level: str | None, profile: ProfileResolution, model_override: str | None
 ) -> str:
     """Signoff-Agent value (§2.3 grammar). Version/reasoning are Claude Code
     env vars and are scoped to that harness; the model comes from
     ANTHROPIC_MODEL, else the last "model" field in the same snapshot bytes as
-    the digest, else the agent's self-report (--model), else `unavailable`."""
+    the digest, else the agent's self-report (--model), else `unavailable`.
+    No `level` is a skip record: no level was run and no profile applied."""
     in_claude_code = bool(env.get("CLAUDE_CODE_SESSION_ID", "").strip())
     hver = env.get("CLAUDE_CODE_VERSION", "").strip() if in_claude_code else ""
     reasoning = env.get("CLAUDE_EFFORT", "").strip() if in_claude_code else ""
@@ -1401,9 +1470,12 @@ def agent_provenance(
         for value, missing in ((hver, "N/A"), (model, UNAVAILABLE), (reasoning, "N/A"))
     ]
     harness_id = _harness_id(env)
-    interview = f"{level}/{profile.profile_id}"
-    if profile.digest:
-        interview += f"/sha256:{profile.digest}"
+    if level is None:
+        interview = "skipped"
+    else:
+        interview = f"{level}/{profile.profile_id}"
+        if profile.digest:
+            interview += f"/sha256:{profile.digest}"
     return f"harness={harness_id}/{hver} model={model} reasoning={reasoning} interview={interview}"
 
 
@@ -1425,8 +1497,10 @@ def build_message(
     summary: str | None = None,
     harness_id: str | None = None,
     conversation_id: str | None = None,
+    skipped: bool = False,
 ) -> str:
-    lines = [f"[SIGNOFF {state.reviewed_commit_sha[:7]}]: human comprehension and risk attestation", ""]
+    subject = SUBJECT_SKIPPED if skipped else SUBJECT_INTERVIEW
+    lines = [f"[SIGNOFF {state.reviewed_commit_sha[:7]}]: {subject}", ""]
     if summary and summary.strip():
         lines += [summary.strip(), ""]
     lines += [
@@ -1441,9 +1515,12 @@ def build_message(
         f"Signoff-Transcript-Digest: {transcript_digest}",
         f"Signoff-Transcript-Bytes: {transcript_bytes}",
     ]
-    # Repeat rule (§2.3): one trailer per item; 'none' exactly once when empty.
-    lines += [f"Signoff-Tradeoff: {t}" for t in tradeoffs] or ["Signoff-Tradeoff: none"]
-    lines += [f"Signoff-Risk: {r}" for r in risks] or ["Signoff-Risk: none"]
+    if not skipped:
+        # Repeat rule (§2.3): one trailer per item; 'none' exactly once when empty.
+        # A skip record carries neither: nothing was examined, and 'none' would
+        # read as a finding.
+        lines += [f"Signoff-Tradeoff: {t}" for t in tradeoffs] or ["Signoff-Tradeoff: none"]
+        lines += [f"Signoff-Risk: {r}" for r in risks] or ["Signoff-Risk: none"]
     lines += [f"Signoff-Verified-By: {user_email}", f"Signoff-Agent: {agent}"]
     return "\n".join(lines)
 
@@ -1663,7 +1740,7 @@ def _marker_error(repo: GitRepo, reviewed: str, check: MarkerCheck, path: str | 
 @dataclass
 class CommitOptions:
     email: str
-    level: str
+    level: str | None = None  # the interview level actually run; None only with skip_interview
     tradeoffs: list[str] = field(default_factory=list)
     risks: list[str] = field(default_factory=list)
     summary: str | None = None
@@ -1674,6 +1751,8 @@ class CommitOptions:
     dry_run: bool = False
     push: bool = True
     timestamp: str | None = None
+    escrow_config: str | None = None
+    skip_interview: bool = False  # the human asked to sign off without an interview
 
 
 @dataclass
@@ -1695,9 +1774,12 @@ class CommitResult:
     warnings: list[str] = field(default_factory=list)
     target: str | None = None
     branch_pushed: bool = False
+    escrow_stored: bool | None = None
 
     def to_json(self) -> dict:
         d = asdict(self)
+        if self.escrow_stored is None:
+            del d["escrow_stored"]
         d.update({"ok": True, "command": "commit"})
         return d
 
@@ -1706,8 +1788,16 @@ def validate_commit_options(opts: CommitOptions) -> None:
     if not opts.email or "@" not in opts.email:
         raise AttestError(EXIT_USAGE, f"--email must be an address containing '@': {opts.email!r}")
     reject_unsafe_text("--email", opts.email)
-    if opts.level not in LEVELS:
-        raise AttestError(EXIT_USAGE, f"--level must be one of {', '.join(LEVELS)}: {opts.level!r}")
+    if opts.skip_interview:
+        # A level, a trade-off and a risk are what an interview produces.
+        for name, given in (("--level", opts.level), ("--tradeoff", opts.tradeoffs), ("--risk", opts.risks)):
+            if given:
+                raise AttestError(
+                    EXIT_USAGE,
+                    f"{name} must not be given with --skip-interview: a skip record says that no interview was held.",
+                )
+    elif opts.level not in LEVELS:
+        raise AttestError(EXIT_USAGE, f"--level is required and must be one of {', '.join(LEVELS)}: {opts.level!r}")
     for t in opts.tradeoffs:
         reject_unsafe_text("--tradeoff", t)
     for r in opts.risks:
@@ -1718,19 +1808,67 @@ def validate_commit_options(opts: CommitOptions) -> None:
         raise AttestError(EXIT_USAGE, f"--model must match [A-Za-z0-9._:/-]+: {opts.model!r}")
 
 
-def load_verifier():
-    """Import the sibling verify_signoff.py (same folder, vendored together)."""
+def load_sibling(filename):
+    """Load vendored helpers from the same directory as this script."""
     here = Path(__file__).resolve().parent
-    path = here / "verify_signoff.py"
+    path = here / filename
     if not path.is_file():
         raise AttestError(
             EXIT_USAGE,
-            f"verify_signoff.py not found next to attest.py ({path}); the skill folder must be copied whole.",
+            f"{filename} not found next to attest.py ({path}); the skill folder must be copied whole.",
         )
-    spec = importlib.util.spec_from_file_location("gsa_verifier", str(path))
+    spec = importlib.util.spec_from_file_location(path.stem, str(path))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def load_verifier():
+    return load_sibling("verify_signoff.py")
+
+
+def _escrow_config_problem(root, config_path):
+    """Why this escrow configuration cannot be used, or None. Stays offline."""
+    try:
+        load_sibling("escrow.py").config(config_path, root, writing=True)
+    except (AttestError, ValueError, OSError) as exc:
+        return str(exc)
+    return None
+
+
+def _finish_escrow(result, opts, root, ref, reviewed, data, problem=None):
+    if problem:
+        result.warnings.append(
+            f"Escrow not attempted: {problem}. Signoff succeeded and records no escrow locator. Keep the transcript "
+            f"and, once the configuration is fixed, use escrow-store {result.attestation_sha} to archive it."
+        )
+        return result
+    if ref is None:
+        return result
+    try:
+        if not opts.push:
+            raise AttestError(EXIT_TRANSCRIPT, "upload skipped (--no-push)")
+        escrow = load_sibling("escrow.py")
+        snapshot = escrow.Snapshot(ref, result.attestation_sha, reviewed, result.transcript_digest, len(data))
+        escrow.store(root, opts.escrow_config, snapshot, data)
+    except (AttestError, ValueError, OSError) as exc:
+        result.warnings.append(f"Escrow unconfirmed: {exc}. Signoff succeeded. Keep the transcript and use "
+                               f"escrow-store {result.attestation_sha} to retry, or escrow-recover to check an existing archive.")
+    else:
+        result.escrow_stored = True
+    return result
+
+
+def _self_check(verifier, root: str, target: str, skipped: bool) -> tuple[bool, list[str]]:
+    """The verifier's verdict on what was just written. An interview
+    attestation must verify under the interview standard (allow_skipped=False);
+    only a skip record is checked with allow_skipped=True."""
+    try:
+        if "allow_skipped" in inspect.signature(verifier.check_head).parameters:
+            return verifier.check_head(root, target, allow_skipped=skipped)
+        return verifier.check_head(root, target, **({"allow_skipped": True} if skipped else {}))
+    except SystemExit as exc:  # the verifier's git() raises SystemExit on git errors
+        return False, [str(exc)]
 
 
 def _snapshot(adapter: TranscriptProvider | None) -> bytes | None:
@@ -1780,18 +1918,37 @@ def _rollback_error(code: int, message: str, failures: list[str]) -> AttestError
     )
 
 
+def merge_remote_notes(repo: GitRepo, remote: str = "origin") -> tuple[bool, str | None]:
+    """(merged, reason). Fetch the remote's notes into the tracking ref and
+    merge them into the local notes with cat_sort_uniq (§2.5). A remote that
+    has no notes yet, or cannot be reached, merges nothing and is no failure:
+    (False, None). A merge that fails is one, and `reason` says why.
+
+    commit calls this before it appends its notes, and push_notes again before
+    it pushes. The first call is what keeps an attestation readable: appended
+    to the note the remote already has on the same commit or tree, it is a
+    block of its own under the earlier one. Appended in a clone that has not
+    fetched that note, it is a second note on the same object, and the merge
+    at the push joins the two by sorting their lines together. No record can
+    be read out of that, and one that holds a skip record's status counts as a
+    skip record and nothing more (gsa-core §5.2)."""
+    fetch = repo.git("fetch", remote, f"+{NOTES_REF}:{NOTES_TRACKING_REF}", check=False)
+    if fetch.returncode != 0:
+        return False, None
+    merge = repo.git("notes", f"--ref={NOTES_REF}", "merge", "-s", "cat_sort_uniq", NOTES_TRACKING_REF, check=False)
+    if merge.returncode != 0:
+        err = merge.stderr.strip().splitlines()
+        return False, f"notes merge failed: {err[-1] if err else 'unknown error'}"
+    return True, None
+
+
 def push_notes(repo: GitRepo, remote: str = "origin") -> tuple[bool, bool, str | None]:
     """(pushed, merged_remote, reason). Fetch origin's notes into the tracking
     ref (tolerating a remote with no notes yet), merge with cat_sort_uniq, push.
     Refusals are reported, never raised: the attestation commit stands."""
-    fetch = repo.git("fetch", remote, f"+{NOTES_REF}:{NOTES_TRACKING_REF}", check=False)
-    merged = False
-    if fetch.returncode == 0:
-        merge = repo.git("notes", f"--ref={NOTES_REF}", "merge", "-s", "cat_sort_uniq", NOTES_TRACKING_REF, check=False)
-        if merge.returncode != 0:
-            err = merge.stderr.strip().splitlines()
-            return False, False, f"notes merge failed: {err[-1] if err else 'unknown error'}"
-        merged = True
+    merged, reason = merge_remote_notes(repo, remote)
+    if reason:
+        return False, False, reason
     push = repo.git("push", remote, NOTES_REF, check=False)
     if push.returncode != 0:
         err = push.stderr.strip().splitlines()
@@ -1822,14 +1979,15 @@ def _commit_target(root: str, repo: GitRepo, state: PrepareState, opts: CommitOp
         raise AttestError(EXIT_SELFCHECK, "post-commit-tree integrity check failed: tree or parent differ; nothing referenced the object, nothing to undo.")
 
     # 2. self-check on the unreferenced object
-    try:
-        ok, lines = verifier.check_head(root, attestation_sha)
-    except SystemExit as exc:
-        ok, lines = False, [str(exc)]
+    ok, lines = _self_check(verifier, root, attestation_sha, opts.skip_interview)
     if not ok:
         raise AttestError(EXIT_SELFCHECK, "the verifier rejected the attestation object before anything was published: " + " ".join(lines))
 
-    # 3. notes: on the reviewed commit and its tree, which already exist on the remote
+    # 3. notes: on the reviewed commit and its tree, which already exist on the
+    #    remote. What the remote has on them is merged in first, so that this
+    #    attestation is appended to it (merge_remote_notes). A remote that
+    #    cannot be reached stops nothing here; the push below reports it.
+    merge_remote_notes(repo)
     for sha in (reviewed, tree):
         proc = repo.git("notes", f"--ref={NOTES_REF}", "append", "-m", message, sha, check=False)
         if proc.returncode != 0:
@@ -1871,12 +2029,26 @@ def commit(root: str, opts: CommitOptions, env: Mapping[str, str] | None = None,
     validate_commit_options(opts)
     verifier = verifier or load_verifier()
     repo = GitRepo(root)
+    if opts.skip_interview and read_config(root).get("interview") == "required":
+        # Early word for the person at the keyboard. What a check accepts is
+        # decided by the check (verify_signoff.py --interview), not here.
+        raise AttestError(
+            EXIT_USAGE,
+            f'this repository requires the interview ({CONFIG_RELPATH}: "interview": "required"), so a decision to '
+            "skip it cannot be recorded here. Run the interview.",
+        )
 
     if adapter is None:
         adapter = resolve_adapter(environ, cwd=root)
     _check_practice_record(repo, adapter)
     state = load_prepared(root, opts.reference, environ)
     reviewed, tree = state.reviewed_commit_sha, state.tree_sha
+    if opts.skip_interview and _is_attestation_commit(repo, reviewed):
+        raise AttestError(
+            EXIT_STALE,
+            f"{reviewed[:7]} already records that the interview was skipped; there is nothing new to record. "
+            "An interview can still be held: run commit without --skip-interview after it.",
+        )
     harness_id = adapter.harness_id if adapter else "unknown"
     conversation_id = (adapter.resolve_conversation_id() if adapter else None) or UNAVAILABLE
     transcript_path = adapter.describe_path() if adapter else None
@@ -1906,22 +2078,26 @@ def commit(root: str, opts: CommitOptions, env: Mapping[str, str] | None = None,
                 "dry run: approval marker not yet in the transcript (expected before approval); "
                 "digest and byte count are provisional and are recomputed at commit"
             )
-        status = STATUS_VERIFIED
+        status = STATUS_SKIPPED if opts.skip_interview else STATUS_VERIFIED
         digest = f"sha256:{hashlib.sha256(data).hexdigest()}"
         nbytes = str(len(data))
     elif opts.ack_no_transcript:
-        status = STATUS_NO_DIGEST
+        status = STATUS_SKIPPED if opts.skip_interview else STATUS_NO_DIGEST
         digest = UNAVAILABLE
         nbytes = UNAVAILABLE
     else:
         where = f" at {transcript_path}" if transcript_path else ""
+        downgrade = (
+            "that the skip is recorded without a transcript digest" if opts.skip_interview
+            else f"of the downgraded status {STATUS_NO_DIGEST}"
+        )
         raise AttestError(
             EXIT_TRANSCRIPT,
             f"transcript unavailable{where} (harness {harness_id}). Re-run with --ack-no-transcript only after the "
-            "human's explicit second confirmation of the downgraded status VERIFIED_BY_HUMAN_NO_TRANSCRIPT_DIGEST.",
+            f"human's explicit second confirmation {downgrade}.",
         )
 
-    agent = agent_provenance(environ, data, opts.level, state.profile, opts.model)
+    agent = agent_provenance(environ, data, None if opts.skip_interview else opts.level, state.profile, opts.model)
     message = build_message(
         state,
         status,
@@ -1935,7 +2111,19 @@ def commit(root: str, opts: CommitOptions, env: Mapping[str, str] | None = None,
         opts.summary,
         harness_id=harness_id,
         conversation_id=conversation_id,
+        skipped=opts.skip_interview,
     )
+
+    # The locator is a permanent record, written only for an archive that is
+    # configured (gsa-escrow §2.3-5). A configuration that cannot be read, or that
+    # is refused (it names the code repository, say), is none: the signoff goes
+    # ahead without a locator, and escrow-store can archive it later.
+    escrow_ref = escrow_problem = None
+    if opts.escrow_config and data is not None:
+        escrow_problem = _escrow_config_problem(root, opts.escrow_config)
+        if escrow_problem is None:
+            escrow_ref = f"refs/heads/gsa-escrow/{uuid.uuid4().hex}"
+            message += f"\nSignoff-Transcript-Escrow: {escrow_ref}"
 
     # Pre-commit structural self-check: a problem here is a bug in this helper.
     problems = verifier.validate_single(verifier.parse_trailers(message))
@@ -1959,13 +2147,37 @@ def commit(root: str, opts: CommitOptions, env: Mapping[str, str] | None = None,
         dry_run=opts.dry_run,
         warnings=list(state.warnings) + ([marker_warning] if marker_warning else []),
     )
+    if opts.escrow_config:
+        if opts.dry_run:
+            try:
+                escrow = load_sibling("escrow.py")
+                result.warnings.extend(
+                    escrow.preview_warnings(root, opts.escrow_config, has_transcript=data is not None, push=opts.push)
+                )
+            except AttestError as exc:
+                result.warnings.append(f"Escrow unavailable: {exc}")
+        else:
+            result.escrow_stored = False
+            if data is None:
+                result.warnings.append("Escrow skipped because this signoff has no transcript.")
     result.target = state.target
     # Recheck after snapshotting/retries, including for dry-run and target mode.
     _check_practice_record(repo, adapter)
     if opts.dry_run:
         return result
     if state.target:
-        return _commit_target(root, repo, state, opts, message, signed, verifier, result)
+        result = _commit_target(root, repo, state, opts, message, signed, verifier, result)
+        return _finish_escrow(result, opts, root, escrow_ref, reviewed, data, escrow_problem)
+
+    # Notes that will be pushed are appended to what the remote already has
+    # (merge_remote_notes), so the remote's are merged in before anything is
+    # written, and before the notes are recorded for a rollback: a rollback
+    # puts back what was merged in, never an older state that a later push
+    # would publish over the remote's. A remote that cannot be reached stops
+    # nothing here; push_notes reports it below. With --no-push no remote is
+    # contacted at all.
+    if opts.push:
+        merge_remote_notes(repo)
 
     # Re-check immediately before writing: HEAD recomputed, tree clean.
     if repo.out("rev-parse", "HEAD") != reviewed:
@@ -1999,10 +2211,7 @@ def commit(root: str, opts: CommitOptions, env: Mapping[str, str] | None = None,
             )
 
     # Post-commit self-check with the sibling verifier, on our own output.
-    try:
-        ok, lines = verifier.check_head(root, "HEAD")
-    except SystemExit as exc:  # the verifier's git() raises SystemExit on git errors
-        ok, lines = False, [str(exc)]
+    ok, lines = _self_check(verifier, root, "HEAD", opts.skip_interview)
     if not ok:
         failures = _restore_notes(repo, prior_notes) + _rollback_commit(repo)
         raise _rollback_error(
@@ -2024,7 +2233,7 @@ def commit(root: str, opts: CommitOptions, env: Mapping[str, str] | None = None,
     else:
         result.notes_push_reason = "skipped (--no-push)"
     clear_record(repo)  # the prepared state has been attested; the next interview starts from prepare
-    return result
+    return _finish_escrow(result, opts, root, escrow_ref, reviewed, data, escrow_problem)
 
 
 # --- CLI ---------------------------------------------------------------------
@@ -2124,6 +2333,8 @@ def _print_commit(result: CommitResult) -> None:
             print(f"pushed to: {TARGET_REMOTE}/{result.target} (lease on the reviewed tip held; no local ref moved)")
     print(f"status: {result.status}")
     print(f"transcript digest: {result.transcript_digest} ({result.transcript_bytes} bytes)")
+    if result.escrow_stored:
+        print("escrow: archived")
     if result.transcript_path:
         print(f"transcript: {result.transcript_path}")
     if result.transcript_digest == UNAVAILABLE:
@@ -2172,17 +2383,36 @@ def build_parser() -> argparse.ArgumentParser:
 
     com = sub.add_parser("commit", help="write the attestation commit and notes")
     com.add_argument("--email", required=True, help="Signoff-Verified-By, confirmed by the human")
-    com.add_argument("--level", required=True, choices=LEVELS, help="interview level actually run")
+    com.add_argument("--level", choices=LEVELS, help="interview level actually run (required unless --skip-interview)")
+    com.add_argument(
+        "--skip-interview",
+        action="store_true",
+        help="record that the human signs off without an interview (status INTERVIEW_SKIPPED_BY_HUMAN). Only on the "
+        "human's own explicit request; refused where the repository requires the interview",
+    )
     com.add_argument("--tradeoff", action="append", default=[], help="acknowledged trade-off (repeatable)")
     com.add_argument("--risk", action="append", default=[], help="acknowledged risk (repeatable)")
     com.add_argument("--summary", help="optional review summary paragraph")
     com.add_argument("--model", help="self-reported model id, used only when no deterministic source has one")
     com.add_argument("--reference", help="must agree with the prepared reference (default: the recorded one)")
-    com.add_argument("--ack-no-transcript", action="store_true", help="human confirmed the downgraded status")
+    com.add_argument(
+        "--ack-no-transcript",
+        action="store_true",
+        help="human confirmed that no transcript digest is recorded (the downgraded status, or a skip without one)",
+    )
     com.add_argument("--no-sign", action="store_true", help="do not pass -S even if user.signingkey is set")
     com.add_argument("--dry-run", action="store_true", help="print the message; commit nothing")
+    com.add_argument("--escrow-config", metavar="FILE", help="archive the snapshot using this private Git escrow configuration")
     com.add_argument("--no-push", action="store_true", help="do not push refs/notes/signoff")
     com.add_argument("--json", action="store_true", help="print one JSON object on stdout")
+    store = sub.add_parser("escrow-store", help="archive an existing attestation from its verified transcript prefix")
+    recover = sub.add_parser("escrow-recover", help="decrypt and verify an archived snapshot locally")
+    for command in (store, recover):
+        command.add_argument("target", help="attestation commit (recovery also accepts an intact escrow note)")
+        command.add_argument("--escrow-config", required=True, metavar="FILE", help="trusted local configuration")
+    store.add_argument("--transcript", required=True, metavar="FILE", help="original transcript or longer append-only log")
+    recover.add_argument("--identity", required=True, metavar="FILE", help="recipient's age identity file")
+    recover.add_argument("--output", metavar="NEW_FILE", help="export verified bytes to a new, private file")
     return p
 
 
@@ -2192,6 +2422,13 @@ def main(argv: list[str] | None = None) -> int:
     as_json = getattr(args, "json", False)
     try:
         root = repo_root()
+        if args.command in ("escrow-store", "escrow-recover"):
+            escrow = load_sibling("escrow.py")
+            try:
+                escrow.run_cli(GitRepo(root), load_verifier(), args)
+            except (ValueError, OSError, OverflowError) as exc:
+                raise AttestError(EXIT_TRANSCRIPT, f"escrow: {exc}") from exc
+            return EXIT_OK
         if args.command == "practice-start":
             result = start_practice(root)
             if as_json:
@@ -2251,6 +2488,8 @@ def main(argv: list[str] | None = None) -> int:
             sign=not args.no_sign,
             dry_run=args.dry_run,
             push=not args.no_push,
+            escrow_config=args.escrow_config,
+            skip_interview=args.skip_interview,
         )
         result = commit(root, opts)
         if as_json:

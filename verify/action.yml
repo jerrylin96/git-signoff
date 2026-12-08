@@ -1,7 +1,7 @@
 name: 'Verify Git Signoff Attestation'
 description: >-
   CI check that verifies GSA human-comprehension attestations (/git-signoff)
-  against your repository. Backs an "attested by humans" badge.
+  against your repository. Backs a "git-signoff" badge.
 branding:
   icon: 'user-check'
   color: 'green'
@@ -10,7 +10,8 @@ inputs:
   mode:
     description: >-
       'head' (the target commit must be attested: an attestation at the tip,
-      an attested PR merge, or — for a squash or rebase merge — the reviewed
+      a clean merge whose parents are each attested as a commit or already
+      part of the base, or — for a squash or rebase merge — the reviewed
       tree via a note or via the merged pull request's head), 'history' (the
       ref's history must carry valid attestations), or 'auto' (head on every
       event since verify-v1.5; before, history on push).
@@ -33,6 +34,40 @@ inputs:
       nothing; any other value is passed through verbatim. Evidence from a
       fork is never fetched by 'auto'.
     default: 'auto'
+  base:
+    description: >-
+      Head mode: history that needs no attestation of its own. A merge commit
+      passes when each parent is attested as a commit or already part of it.
+      'auto' (default) reads it from the event: the target branch as GitHub
+      merged the pull request on pull_request, the branch a merge group is
+      queued for on merge_group, the branch tip before the push on push. Only
+      a trusted branch (the default branch, or one listed in trusted-branches)
+      is used that way; a pull request into any other branch, and a push or a
+      manual run on any other branch or on a tag, is checked against the
+      default branch. 'none' trusts nothing, which is also what 'auto' means
+      where no event says what a trusted branch held before (schedule, a
+      manual run on a trusted branch). Any other value is passed to --base as
+      a revision.
+    default: 'auto'
+  trusted-branches:
+    description: >-
+      Head mode, base 'auto': branches besides the default branch that only
+      change through this check, so that their history needs no attestation of
+      its own (separated by spaces or newlines; * matches any characters, as
+      in release/*). Name the branch pull requests merge into when it is not
+      the default branch.
+    default: ''
+  interview:
+    description: >-
+      'optional' (default): both an interview attestation and a skip record
+      satisfy this check, where a skip record is a signoff whose author asked
+      to skip the interview and is recorded as having done so (status
+      INTERVIEW_SKIPPED_BY_HUMAN). 'required': only an attestation of an
+      interview satisfies this check. The check reports which of the two it
+      found. Only this input decides: the repository's
+      .git-signoff/config.json is early word for whoever runs /git-signoff
+      and is not read here. Any other value fails the check.
+    default: 'optional'
 
 runs:
   using: 'composite'
@@ -55,6 +90,146 @@ runs:
         fi
         echo "mode=$MODE" >> "$GITHUB_OUTPUT"
         echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+
+    - name: Resolve trusted base
+      id: base
+      shell: bash
+      env:
+        BASE_INPUT: ${{ inputs.base }}
+        TRUSTED_BRANCHES: ${{ inputs.trusted-branches }}
+        MODE: ${{ steps.resolve.outputs.mode }}
+        TARGET: ${{ steps.resolve.outputs.target }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        PUSH_BEFORE: ${{ github.event.before }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
+      run: |
+        # The base is the history a merge may bring in without an attestation
+        # (verify_signoff.py --base). Parent order cannot supply it: a
+        # pull-request merge records the branch second, "Update branch" and
+        # `git merge main` record it first. So the event says what was already
+        # there, and only a trusted branch can be it: the default branch, or
+        # one the workflow lists in trusted-branches. Every other branch is
+        # work in progress. Trusting its tip would pass an unreviewed branch
+        # the moment its author merges the default branch into it, and a
+        # verdict relative to it would stay on the commit when the pull request
+        # is pointed at another branch (GitHub does not run the check again).
+        # So a ref that is not a trusted branch is judged against the default
+        # branch, as a pull request from it into the default branch would be.
+        #
+        # Whether GitHub protects a branch is not asked: GITHUB_REF_PROTECTED
+        # is true under any rule at all, such as an organization-wide one over
+        # every branch, and says nothing of a pull request's target.
+        set -f # trusted-branches holds patterns to match, never to expand into file names
+        trusted() {
+          local pattern
+          [ -n "$1" ] || return 1
+          [ "$1" = "$DEFAULT_BRANCH" ] && return 0
+          for pattern in $TRUSTED_BRANCHES; do
+            # shellcheck disable=SC2254  # each entry is a pattern
+            case "$1" in $pattern) return 0 ;; esac
+          done
+          return 1
+        }
+        # branch_tip BRANCH WHY: a branch becomes a commit through
+        # refs/remotes/origin, which is this repository's branch only while
+        # origin is this repository. A workflow that checks out a pull
+        # request's fork makes it the fork's branch, which the author controls.
+        # The url asked for is the one git fetches from: after insteadOf
+        # rewriting, and the first of several.
+        branch_tip() {
+          local url repository
+          url=$(git remote get-url origin 2>/dev/null || true)
+          url=$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')
+          url=${url%/}
+          url=${url%.git}
+          repository=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          [ -n "$1" ] && [ -n "$repository" ] || return 0
+          case "$url" in
+            */"$repository" | *:"$repository")
+              BASE="refs/remotes/origin/$1"
+              WHY="$2"
+              ;;
+            *) WHY="origin is not $GITHUB_REPOSITORY, so its branches are not this repository's" ;;
+          esac
+        }
+        BASE=""
+        WHY="both parents of a merge must be attested"
+        if [ "$MODE" = head ]; then
+          case "$BASE_INPUT" in
+            auto)
+              case "$GITHUB_EVENT_NAME" in
+                pull_request)
+                  if ! trusted "$GITHUB_BASE_REF"; then
+                    branch_tip "$DEFAULT_BRANCH" "the default branch; the pull request's target $GITHUB_BASE_REF is not a trusted branch"
+                  elif [ -n "$PR_HEAD_SHA" ] && [ "$(git rev-parse -q --verify "$GITHUB_SHA^2" 2>/dev/null)" = "$PR_HEAD_SHA" ]; then
+                    # GITHUB_SHA is GitHub's test merge of the target branch
+                    # and the head. Its first parent is the target branch as
+                    # this event saw it, by commit ID: a run that starts after
+                    # the pull request merged still gets the tip from before
+                    # the merge, where the branch as fetched would hold the
+                    # head by then and could not tell the two sides apart.
+                    BASE=$(git rev-parse "$GITHUB_SHA^1")
+                    WHY="$GITHUB_BASE_REF as GitHub merged the pull request for this event"
+                  else
+                    # No test merge in this checkout (ref: the head commit).
+                    branch_tip "$GITHUB_BASE_REF" "the pull request's target branch"
+                  fi
+                  ;;
+                merge_group)
+                  # base_sha is the group's parent commit. For every group but
+                  # the first in the queue that is the group ahead of it, which
+                  # is not on the branch yet: as the base it would pass this
+                  # group over an unattested pull request ahead of it. So the
+                  # whole stack is judged against the branch. Once the branch
+                  # has taken the group in, the group's parent is on the branch
+                  # too, and is what still tells the two sides apart.
+                  QUEUE_BRANCH="${MERGE_GROUP_BASE_REF#refs/heads/}"
+                  if ! trusted "$QUEUE_BRANCH"; then
+                    branch_tip "$DEFAULT_BRANCH" "the default branch; the merge group's target $QUEUE_BRANCH is not a trusted branch"
+                  else
+                    branch_tip "$QUEUE_BRANCH" "$QUEUE_BRANCH, which the merge group is queued for"
+                    if [ -n "$BASE" ] && [ -n "$MERGE_GROUP_BASE" ] && git merge-base --is-ancestor "$TARGET" "$BASE" 2>/dev/null; then
+                      BASE="$MERGE_GROUP_BASE"
+                      WHY="the merge group's parent commit; $QUEUE_BRANCH already holds the group"
+                    fi
+                  fi
+                  ;;
+                push | workflow_dispatch)
+                  if [ "$GITHUB_REF_TYPE" != branch ]; then
+                    branch_tip "$DEFAULT_BRANCH" "the default branch; $GITHUB_REF_NAME is a $GITHUB_REF_TYPE"
+                  elif ! trusted "$GITHUB_REF_NAME"; then
+                    branch_tip "$DEFAULT_BRANCH" "the default branch; $GITHUB_REF_NAME is not a trusted branch"
+                  elif [ "$GITHUB_EVENT_NAME" = push ]; then
+                    # A branch that did not exist before the push has no
+                    # earlier tip: GitHub sends all zeros. What it holds beyond
+                    # the default branch is new.
+                    case "$PUSH_BEFORE" in
+                      *[!0]*)
+                        BASE="$PUSH_BEFORE"
+                        WHY="the tip of $GITHUB_REF_NAME before this push"
+                        ;;
+                      *) branch_tip "$DEFAULT_BRANCH" "the default branch; $GITHUB_REF_NAME did not exist before this push" ;;
+                    esac
+                  fi
+                  # A manual run on a trusted branch: like every other event,
+                  # it does not say what the branch held before.
+                  ;;
+              esac
+              ;;
+            none) ;;
+            *)
+              BASE="$BASE_INPUT"
+              WHY="the base input"
+              ;;
+          esac
+          echo "trusted base: ${BASE:-none} ($WHY)"
+          if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+            echo "::warning::shallow checkout: head mode reads merge parents and the trusted base from history; use actions/checkout with fetch-depth: 0"
+          fi
+        fi
+        echo "base=$BASE" >> "$GITHUB_OUTPUT"
 
     - name: Resolve eligible pull-request heads
       id: eligible
@@ -130,9 +305,12 @@ runs:
       env:
         MODE: ${{ steps.resolve.outputs.mode }}
         TARGET: ${{ steps.resolve.outputs.target }}
+        REQUIRE: ${{ inputs.require }}
+        INTERVIEW: ${{ inputs.interview }}
+        BASE: ${{ steps.base.outputs.base }}
         SCAN: ${{ steps.eligible.outputs.scan }}
       run: |
         # shellcheck disable=SC2086  # SCAN is a space-separated list of refs
         python3 "${GITHUB_ACTION_PATH}/../skills/git-signoff/verify_signoff.py" \
-          --mode "$MODE" --target "$TARGET" --require '${{ inputs.require }}' \
-          ${SCAN:+--scan-refs $SCAN}
+          --mode "$MODE" --target "$TARGET" --require "$REQUIRE" --interview "$INTERVIEW" \
+          ${BASE:+--base "$BASE"} ${SCAN:+--scan-refs $SCAN}

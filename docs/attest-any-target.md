@@ -144,9 +144,13 @@ HEAD or target.
    the recorded reviewed SHA (`-S` when a signing key is configured). No ref
    points at it yet.
 2. Run the verifier self-check against that object.
-3. Append the message as a note on the reviewed commit and on its tree,
-   merge with `cat_sort_uniq`, and push `refs/notes/signoff`. Both objects
-   already exist on the remote, so this needs nothing from step 4.
+3. Fetch the remote's notes and merge them in with `cat_sort_uniq`, append
+   the message as a note on the reviewed commit and on its tree, then merge
+   once more and push `refs/notes/signoff`. Both objects already exist on
+   the remote, so this needs nothing from step 4. The first merge is what
+   keeps the attestation readable where the remote already has a note on
+   that commit or tree, such as the author's skip record: the message is
+   appended to it as a block of its own.
 4. Push the object to `refs/heads/<target>` with
    `--force-with-lease=refs/heads/<target>:<reviewed SHA>`. The lease is a
    compare-and-swap against the tip the interview covered: a concurrent

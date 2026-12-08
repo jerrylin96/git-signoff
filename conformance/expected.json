@@ -1,5 +1,5 @@
 {
-  "_comment": "Expected verification outcomes for the GSA v1.0 conformance vectors. Each vector is one attestation payload (a commit message or one note block) unless 'merged_note' is true, in which case it is a cat_sort_uniq-merged note blob (gsa-core \u00a72.5/\u00a75.1) validated under the merge-aware rules. 'valid' is the structural verdict a conforming verifier must reach for that payload kind \u2014 for a single attestation this includes the \u00a72.3 single-valued rule (a repeated single-valued trailer is invalid); 'problems_contain' are substrings that must appear among a conforming verifier's reported problems for invalid vectors; 'reviewed_commit_shas' pins repeated-key-aware trailer parsing (order-insensitive).",
+  "_comment": "Expected verification outcomes for the GSA v1.0 conformance vectors. Each vector is one attestation payload (a commit message or one note block) unless 'merged_note' is true, in which case it is a cat_sort_uniq-merged note blob (gsa-core \u00a72.5/\u00a75.1) validated under the merge-aware rules. 'valid' is the structural verdict a conforming verifier must reach for that payload kind \u2014 for a single attestation this includes the \u00a72.3 single-valued rule (a repeated single-valued trailer is invalid); 'problems_contain' are substrings that must appear among a conforming verifier's reported problems for invalid vectors; 'reviewed_commit_shas' pins repeated-key-aware trailer parsing (order-insensitive). 'skip_record': true marks a payload whose status is INTERVIEW_SKIPPED_BY_HUMAN (gsa-core \u00a72.2): a conforming verifier accepts it structurally and reports it as a skip record, never as an interview. Whether it satisfies a check is configuration (\u00a75.2) and cannot be read from a payload. A merged note that contains the skip status is a skip record and nothing more.",
   "vectors/valid-production.txt": {
     "valid": true,
     "status": [
@@ -38,6 +38,41 @@
       "daf493942141846828d4079a73ef252cb3710fd8"
     ],
     "merged_note": true
+  },
+  "vectors/valid-interview-skipped.txt": {
+    "valid": true,
+    "status": [
+      "INTERVIEW_SKIPPED_BY_HUMAN"
+    ],
+    "reviewed_commit_shas": [
+      "8b447dbb5d13c665d0add1b71d283655b1c7be88"
+    ],
+    "agent_contains": "interview=skipped",
+    "skip_record": true
+  },
+  "vectors/valid-interview-skipped-no-transcript.txt": {
+    "valid": true,
+    "status": [
+      "INTERVIEW_SKIPPED_BY_HUMAN"
+    ],
+    "reviewed_commit_shas": [
+      "2ac9e4a8bd42633526965b4b54ffedf8106838fb"
+    ],
+    "agent_contains": "interview=skipped",
+    "skip_record": true
+  },
+  "vectors/valid-note-cat-sort-uniq-skip-and-interview.txt": {
+    "valid": true,
+    "status": [
+      "INTERVIEW_SKIPPED_BY_HUMAN",
+      "VERIFIED_BY_HUMAN"
+    ],
+    "reviewed_commit_shas": [
+      "8b447dbb5d13c665d0add1b71d283655b1c7be88",
+      "a4915b980c490fe890d84ab166899f47314f342d"
+    ],
+    "merged_note": true,
+    "skip_record": true
   },
   "vectors/invalid-missing-spec-version.txt": {
     "valid": false,
@@ -91,6 +126,12 @@
     "valid": false,
     "problems_contain": [
       "duplicate Signoff-Reviewed-Tree-SHA"
+    ]
+  },
+  "vectors/invalid-interview-skipped-missing-digest.txt": {
+    "valid": false,
+    "problems_contain": [
+      "status 'INTERVIEW_SKIPPED_BY_HUMAN' requires a Signoff-Transcript-Digest"
     ]
   }
 }

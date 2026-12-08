@@ -55,3 +55,14 @@ def test_reference_verifier_matches_expected_verdict(vector):
         assert any(
             exp["agent_contains"] in v for v in trailers.get("Signoff-Agent", [])
         )
+    if exp["valid"]:
+        # gsa-core §5.2: a skip record is reported as one, and nothing else is.
+        assert verify_signoff.is_skip_record(trailers) == exp.get("skip_record", False)
+
+
+def test_the_suite_covers_every_status_the_spec_defines():
+    """A status no vector carries is a status a third-party verifier is never
+    asked about. One valid vector per status, read from the reference verifier's
+    own list so a status added there without a vector fails here."""
+    covered = {status for exp in EXPECTED.values() if exp["valid"] for status in exp.get("status", [])}
+    assert covered == set(verify_signoff.VALID_STATUSES)

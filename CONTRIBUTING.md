@@ -7,7 +7,7 @@ and how the project's own gate applies to its own branches.
 
 | Path | What it is |
 |---|---|
-| `skills/git-signoff/` | The vendored skill folder adopters copy: `SKILL.md` (interview prompt), `attest.py` (deterministic producer), `verify_signoff.py` (verifier), `HARNESSES.md`, `profiles/`, `specs/`. Everything an adopter runs is in here, standard library only. |
+| `skills/git-signoff/` | The vendored skill folder adopters copy: `SKILL.md` (interview prompt), `attest.py` (deterministic producer), `verify_signoff.py` (verifier), `escrow.py` and `ESCROW.md` (opt-in private Git transcript escrow), `HARNESSES.md`, `profiles/`, `specs/`. Every Python file in here uses the standard library only (`age` is invoked only when opting into escrow). |
 | `init.py` | Zero-touch initializer (curl-run, standard library). |
 | `verify/` | Composite GitHub Action wrapping the verifier, plus its README and `ruleset.json`. |
 | `conformance/` | Test vectors third-party implementations run against. |
@@ -89,7 +89,10 @@ agent reads the diff, interviews the author, and `attest.py` writes the
 record. Run it from the branch, after the diff is final; pushing anything
 after the attestation turns the check red again (re-run `/git-signoff`).
 The interview intensity is adaptive; a change to `attest.py` or the verifier
-is Tier 2 (`skeptical`).
+is Tier 2 (`skeptical`). By default `/git-signoff` runs the interview; an
+explicit `/git-signoff --skip-interview` records a skip instead and is logged
+as skipped by `verify-signoff` (maintainers may still request a full interview
+before merging).
 
 Cloud sessions cannot push `refs/notes/signoff` (the proxy returns 403);
 `attest.py` reports that and exits 0, and the `notes-recovery` workflow

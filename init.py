@@ -1,8 +1,8 @@
 """Zero-touch repository initializer for /git-signoff (Git Signoff Attestation).
 
 Scaffolds CI workflows, domain interview profiles, the vendored /git-signoff
-skill (SKILL.md, attest.py, verify_signoff.py), README badges, and GitHub
-ruleset enforcement.
+skill (SKILL.md, attest.py, verify_signoff.py, escrow.py), README badges, and
+GitHub ruleset enforcement.
 
 Run it with python3 (3.10 or newer). Python 2 is not guarded: the file uses
 f-strings, which Python 2 rejects at compile time before any guard could run,
@@ -83,12 +83,25 @@ or lower pass criteria:
 """,
 }
 
-WORKFLOW_TEMPLATE = """name: attested by humans
+# The workflow's name is what its badge says. One name serves both interview
+# settings (`optional` and `required`) without claiming more than the check
+# establishes. Earlier versions used "attested by humans" (through init-v10)
+# and "signed off by humans".
+BADGE_NAME = "git-signoff"
+LEGACY_BADGE_NAMES = ("signed off by humans", "attested by humans")
+# The alt text of a badge an earlier init wrote: an earlier name on an image of
+# this workflow's badge. Bytes, so a rewrite leaves line endings alone.
+_LEGACY_BADGE_ALT = re.compile(
+    rb"\[!\[(?:" + b"|".join(re.escape(n.encode("ascii")) for n in LEGACY_BADGE_NAMES) + rb")\]\("
+    rb"(?=https://github\.com/[^\s)]+/actions/workflows/git-signoff\.yml/badge\.svg\))"
+)
+
+WORKFLOW_TEMPLATE = """name: git-signoff
 
 on:
   pull_request:
   push:
-    branches: [ {default_branch} ]
+    branches: [ "{default_branch}" ]
 
 permissions:
   contents: read
@@ -101,8 +114,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # full history — attestations live in it
-      - uses: jerrylin96/git-signoff/verify@verify-v1.7
+      - uses: jerrylin96/git-signoff/verify@verify-v1.8
+        with:
+          trusted-branches: "{default_branch}"   # pull requests merge into {default_branch}
+          interview: {interview}   # optional: a recorded skip of the interview also passes. required: only an interview does
 """
+# trusted-branches: the action takes the default branch's history as needing no
+# attestation of its own, and any other branch's only when the workflow names
+# it (verify/README.md, "Trusted base"). The integration branch is named every
+# time: init cannot always tell which branch the hosted repository calls its
+# default, and naming the default branch changes nothing.
+# The branch name is quoted wherever it is written: a plain YAML scalar such as
+# 1.10, 007 or True is a number or a boolean, not that branch.
+# interview: the choice made at setup (`optional` by default, or `required`) is
+# written out explicitly in both the workflow and .git-signoff/config.json:
+# this line is what the check accepts, and the config key is what attest.py
+# offers the person signing off.
+
+INTERVIEW_SETTINGS = ("optional", "required")
+INTERVIEW_DEFAULT = "optional"  # a first install; an existing one keeps what its workflow does
 
 NOTES_WORKFLOW_TEMPLATE = """name: git-signoff notes
 
@@ -113,7 +143,7 @@ NOTES_WORKFLOW_TEMPLATE = """name: git-signoff notes
 
 on:
   push:
-    branches: [ {default_branch} ]
+    branches: [ "{default_branch}" ]
   workflow_dispatch: {{}}
 
 permissions:
@@ -127,9 +157,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: jerrylin96/git-signoff/recover@verify-v1.7
+      - uses: jerrylin96/git-signoff/recover@verify-v1.8
         with:
-          branch: {default_branch}
+          branch: "{default_branch}"
 """
 
 RULESET_PAYLOAD = {
@@ -190,15 +220,217 @@ def ruleset_payload(integration_branch: str) -> dict:
     return payload
 
 
-def scaffold_config(repo_root: Path, integration_branch: str) -> Path:
+def scaffold_config(repo_root: Path, integration_branch: str, interview: str = INTERVIEW_DEFAULT) -> Path:
     """.git-signoff/config.json: the one place the integration branch is chosen.
     Read by attest.py (fallback reference, direct-push detection) and rendered
-    into the workflow's push filter and the ruleset's target branch."""
+    into the workflow's push filter and the ruleset's target branch.
+    `interview` is the word the workflow carries too: attest.py reads it here
+    to refuse a skip early where the check would reject it anyway."""
     config_file = repo_root / CONFIG_RELPATH
     ensure_no_symlink_in_path(repo_root, config_file)
     config_file.parent.mkdir(parents=True, exist_ok=True)
-    config_file.write_text(json.dumps({"integration_branch": integration_branch}, indent=2) + "\n", encoding="utf-8")
+    config = {"integration_branch": integration_branch, "interview": interview}
+    config_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     return config_file
+
+
+WORKFLOW_RELPATH = ".github/workflows/git-signoff.yml"
+
+# What a step that runs the check `uses`, up to the pin. GitHub reads the owner
+# and the repository without regard to case.
+VERIFY_ACTION = "jerrylin96/git-signoff/verify@"
+
+# init has no YAML parser to hand (it is one file and imports nothing beyond
+# the standard library), and it needs one fact from a workflow: what the step
+# that runs the verify action gives the `interview` input. The functions below
+# read block-style YAML by indentation, which is how workflows are written and
+# how init writes its own. Any construct inside a verify step or its `with:`
+# mapping that they cannot read (flow style such as `with: {interview: ...}`,
+# merge keys/aliases, quoted keys, or tab indentation) is flagged as unreadable
+# so existing_interview_setting fails closed to "required" instead of mistaking
+# an unread mapping for an omitted input.
+
+# A block scalar's header, `|` or `>`: all a key has for a value, or a list item by itself.
+_BLOCK_SCALAR = re.compile(r"(?:(?P<key>[^:]+):[ \t]+)?[|>][-+0-9]*(?:[ \t]+#.*)?")
+_YAML_KEY = re.compile(r"(?P<key>[A-Za-z_][\w-]*)[ \t]*:(?:[ \t]+(?P<value>.*))?")
+_QUOTED = re.compile(r"""(["'])(?P<text>[^"']*)\1(?:[ \t]+#.*)?""")
+
+
+def _yaml_entries(text: str) -> list[tuple[int, str]]:
+    """Block-style YAML as (column, content) entries, in order: each list dash
+    by itself, as "-", and each key with what follows it on its line. A step
+    written `- uses: x` is thus a dash and, two columns on, a key like the
+    step's other keys.
+
+    Left out: blank lines, comment lines, and the lines of a block scalar,
+    which is where a workflow keeps its scripts (`run: |`). A script may say
+    anything, a step with inputs included."""
+    entries = []
+    scalar_owner = None  # the column of what owns the block scalar being passed over
+    for line in text.splitlines():
+        content = line.lstrip(" ")
+        column = len(line) - len(content)
+        content = content.rstrip()
+        if not content:
+            continue
+        if scalar_owner is not None:
+            if column > scalar_owner:
+                continue
+            scalar_owner = None
+        dash = None
+        while content.startswith("- "):
+            entries.append((column, "-"))
+            dash = column
+            rest = content[1:].lstrip(" ")
+            column += len(content) - len(rest)
+            content = rest
+        if content.startswith("#"):
+            continue
+        entries.append((column, content))  # a dash alone on its line is its own entry already
+        header = _BLOCK_SCALAR.fullmatch(content)
+        if header:
+            scalar_owner = column if header["key"] else dash
+    return entries
+
+
+def _yaml_scalar(written: Optional[str]) -> str:
+    """What a key's value says, as written after the colon: without the quotes
+    around it and without the comment behind it. A quoted value that holds a
+    quote, or has anything but a comment behind it, comes back as written,
+    which is no value init compares against."""
+    written = (written or "").strip()
+    quoted = _QUOTED.fullmatch(written)
+    if quoted:
+        return quoted["text"]
+    return re.split(r"(?:^|[ \t]+)#", written, maxsplit=1)[0]
+
+
+def _keys_under(entries: list[tuple[int, str]], parent: int) -> list[tuple[str, Optional[str], int]]:
+    """(key, value as written, index) for each key of the block mapping under
+    entry `parent`. Under it are the entries after it that stand further right,
+    up to the first that does not; the mapping's keys are those in the column
+    of the first of them. Anything further right belongs to one of the keys."""
+    under = []
+    for index in range(parent + 1, len(entries)):
+        if entries[index][0] <= entries[parent][0]:
+            break
+        under.append(index)
+    keys = []
+    for index in under:
+        column, content = entries[index]
+        pair = _YAML_KEY.fullmatch(content) if column == entries[under[0]][0] else None
+        if pair:
+            keys.append((pair["key"], pair["value"], index))
+    return keys
+
+
+def _unreadable_block(entries: list[tuple[int, str]], parent: int) -> bool:
+    """True when the block mapping under `parent` contains a construct
+    `_keys_under` cannot inspect cleanly: tab indentation, outdented entries,
+    quoted keys, flow mappings, or merge keys."""
+    first_col = None
+    for idx in range(parent + 1, len(entries)):
+        col, content = entries[idx]
+        if content.startswith("\t"):
+            return True
+        if col <= entries[parent][0]:
+            break
+        if first_col is None:
+            first_col = col
+        if col < first_col or (col == first_col and not _YAML_KEY.fullmatch(content)):
+            return True
+    return False
+
+
+def verify_step_interview_inputs(workflow: str) -> list[list[str]]:
+    """For each step of `workflow` (its text) that runs the verify action, the
+    values its `with:` block gives the `interview` input: none when the step
+    leaves the input out, more than one only in a file GitHub would refuse.
+    A verify step or `with:` mapping this block reader cannot inspect (flow
+    style, quoted keys, merge keys, or tab indentation) is recorded as `[""]`
+    so callers fail closed instead of treating it as omitting the input."""
+    entries = _yaml_entries(workflow)
+    steps = []
+    for index, (_, content) in enumerate(entries):
+        if content != "-":
+            continue
+        keys = _keys_under(entries, index)
+        if not any(key == "uses" and _yaml_scalar(value).lower().startswith(VERIFY_ACTION) for key, value, _ in keys):
+            continue
+        if _unreadable_block(entries, index):
+            steps.append([""])
+            continue
+        given: list[str] = []
+        for key, with_value, at in keys:
+            if key != "with":
+                continue
+            if _yaml_scalar(with_value) or _unreadable_block(entries, at):
+                given.append("")
+                continue
+            for name, value, _ in _keys_under(entries, at):
+                if name == "interview":
+                    given.append(_yaml_scalar(value))
+        steps.append(given)
+    return steps
+
+
+def setup_base(repo_root: Path, integration_branch: str) -> Optional[str]:
+    """The revision the setup branch starts from: the integration branch as
+    this clone has it, else origin's. None when neither exists (an unborn
+    repository, a branch name nobody has yet); the setup branch then starts
+    from HEAD."""
+    for rev in (integration_branch, f"origin/{integration_branch}"):
+        known = subprocess.run(
+            ["git", "rev-parse", "--verify", f"{rev}^{{commit}}"], cwd=repo_root, capture_output=True, text=True
+        )
+        if known.returncode == 0:
+            return rev
+    return None
+
+
+def existing_interview_setting(repo_root: Path, base: Optional[str] = None) -> Optional[str]:
+    """What the check already installed here does with a skip record: None when
+    there is no workflow (a first install), "optional" when every verify step
+    either omits `interview` (using the action's `optional` default) or sets
+    `interview: optional`, and "required" otherwise (explicit `required`,
+    unreadable/flow-style `with:`, invalid values, or no verify step).
+
+    The setting is read strictly from the `with:` block of steps that run the
+    verify action (verify_step_interview_inputs). The same words anywhere else
+    are not the check's setting: another step's input, a script, a comment.
+
+    `base` is the revision the setup branch starts from (setup_base), and the
+    workflow is read from that commit. The checkout may be on any branch: one
+    cut before the install has no workflow and would pass for a first install,
+    losing an explicit `interview: required` policy. Without `base` the
+    checkout is all there is to read. A workflow that cannot be read fails
+    closed to "required"; not knowing is not a first install."""
+    if base:
+        listed = subprocess.run(["git", "ls-tree", base, "--", WORKFLOW_RELPATH], cwd=repo_root, capture_output=True)
+        if listed.returncode != 0:
+            return "required"
+        if not listed.stdout.strip():
+            return None
+        shown = subprocess.run(["git", "show", f"{base}:{WORKFLOW_RELPATH}"], cwd=repo_root, capture_output=True)
+        if shown.returncode != 0:
+            return "required"
+        raw = shown.stdout
+    else:
+        wf_file = repo_root / WORKFLOW_RELPATH
+        if not wf_file.is_file():
+            return None
+        try:
+            raw = wf_file.read_bytes()
+        except OSError:
+            return "required"
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "required"
+    steps = verify_step_interview_inputs(text)
+    if not steps:
+        return "required"
+    return "optional" if all(not given or given == ["optional"] for given in steps) else "required"
 
 
 @dataclass
@@ -224,6 +456,7 @@ class InitResult:
     ruleset: RulesetResult
     pr_url: Optional[str] = None
     destinations: list[Path] = field(default_factory=list)
+    interview: str = INTERVIEW_DEFAULT
 
 
 def is_valid_slug(slug: str) -> bool:
@@ -374,12 +607,14 @@ def ensure_no_symlink_in_path(repo_root: Path, target: Path) -> None:
         curr = curr.parent
 
 
-def scaffold_workflow(repo_root: Path, default_branch: str = "main") -> Path:
+def scaffold_workflow(repo_root: Path, default_branch: str = "main", interview: str = INTERVIEW_DEFAULT) -> Path:
+    """`default_branch` is the integration branch the workflow gates;
+    `interview` is whether its check accepts a skip record."""
     wf_dir = repo_root / ".github" / "workflows"
     wf_file = wf_dir / "git-signoff.yml"
     ensure_no_symlink_in_path(repo_root, wf_file)
     wf_dir.mkdir(parents=True, exist_ok=True)
-    wf_file.write_text(WORKFLOW_TEMPLATE.format(default_branch=default_branch), encoding="utf-8")
+    wf_file.write_text(WORKFLOW_TEMPLATE.format(default_branch=default_branch, interview=interview), encoding="utf-8")
     return wf_file
 
 
@@ -410,7 +645,7 @@ SKILL_SOURCE_REPO = "https://github.com/jerrylin96/git-signoff"
 # script version instead of silently tracking the default branch. Pin tags
 # never move; bump this together with the install snippets (README,
 # verify/README.md, site/index.html) and tag.yml's PINS list.
-SKILL_SOURCE_REF = "init-v10"
+SKILL_SOURCE_REF = "init-v11"
 VENDOR_STAMP_FILENAME = "VENDORED-FROM"
 BENIGN_METADATA_FILES: set[str] = {".DS_Store", "Thumbs.db", "desktop.ini"}
 
@@ -729,10 +964,17 @@ def single_destination_hint(
     )
 
 
+def _rename_legacy_badge(readme_bytes: bytes) -> bytes:
+    """The README with the alt text of a badge init wrote under the old name
+    brought up to BADGE_NAME. Nothing else is touched: not another alt text on
+    this badge, not the old words anywhere else."""
+    return _LEGACY_BADGE_ALT.sub(b"[![" + BADGE_NAME.encode("ascii") + b"](", readme_bytes)
+
+
 def inject_readme_badge(repo_root: Path, slug: str) -> Path:
     readme = repo_root / "README.md"
     ensure_no_symlink_in_path(repo_root, readme)
-    badge_md = f"[![attested by humans](https://github.com/{slug}/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/{slug}/actions/workflows/git-signoff.yml)"
+    badge_md = f"[![{BADGE_NAME}](https://github.com/{slug}/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/{slug}/actions/workflows/git-signoff.yml)"
     
     if not readme.is_file():
         readme.write_text(f"# {slug.split('/')[-1]}\n\n{badge_md}\n", encoding="utf-8")
@@ -745,14 +987,20 @@ def inject_readme_badge(repo_root: Path, slug: str) -> Path:
         raise RuntimeError(f"README.md is not valid UTF-8: {e}") from e
         
     if "actions/workflows/git-signoff.yml/badge.svg" in text:
-        return readme  # already present
+        # Already present. init writes the workflow under BADGE_NAME, so that
+        # is what the image says; the alt text init wrote has to follow it.
+        renamed = _rename_legacy_badge(raw_bytes)
+        if renamed != raw_bytes:
+            readme.write_bytes(renamed)
+        return readme
     if "actions/workflows/signoff.yml" in text:
         # A badge from an install predating the git-signoff rename (init-v6 and
         # earlier): point it at the renamed workflow, preserving line endings.
-        readme.write_bytes(raw_bytes.replace(b"actions/workflows/signoff.yml", b"actions/workflows/git-signoff.yml"))
+        repointed = raw_bytes.replace(b"actions/workflows/signoff.yml", b"actions/workflows/git-signoff.yml")
+        readme.write_bytes(_rename_legacy_badge(repointed))
         return readme
-    if "attested by humans" in text:
-        return readme  # a hand-written badge or mention; never inject a second one
+    if f"![{BADGE_NAME}](" in text or any(legacy in text for legacy in LEGACY_BADGE_NAMES):
+        return readme  # a hand-written badge or legacy mention; never inject a second one
         
     is_crlf = b"\r\n" in raw_bytes
     newline = "\r\n" if is_crlf else "\n"
@@ -1307,6 +1555,7 @@ def run_init(
     skill_source: Optional[Path] = None,
     skill_target: str = "auto",
     integration_branch: Optional[str] = None,
+    interview: Optional[str] = None,
 ) -> InitResult:
     ctx = detect_git_context(repo_root)
     root = ctx.root
@@ -1326,6 +1575,28 @@ def run_init(
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$", chosen_integration):
         raise RuntimeError(f"Invalid integration branch name: {chosen_integration!r}")
     ctx.default_branch = chosen_integration
+
+    # Whether a signoff may skip the interview is chosen here as well, and
+    # written to both places that read it (the workflow and the config). The
+    # word offered is what the repository does today, on the commit the setup
+    # branch will start from: a workflow already installed there keeps its
+    # setting (`optional` when omitted, `required` when set so), and on a first
+    # install the default is `optional`. An answer that is neither word stops
+    # the run.
+    if interview:
+        chosen_interview = interview
+    else:
+        if not non_interactive:
+            print("  May a signoff skip the interview? A skip is recorded in the attestation and the check reports it.")
+            print("    optional: yes.   required: no, every signoff answers the interview.")
+        chosen_interview = prompt_user(
+            "Interview (optional or required)",
+            default=existing_interview_setting(root, setup_base(root, ctx.default_branch)) or INTERVIEW_DEFAULT,
+            non_interactive=non_interactive,
+        )
+    chosen_interview = chosen_interview.strip().lower()
+    if chosen_interview not in INTERVIEW_SETTINGS:
+        raise RuntimeError(f"Invalid interview setting: {chosen_interview!r} (expected 'optional' or 'required')")
 
     if ctx.is_unborn:
         staged = subprocess.run(
@@ -1412,12 +1683,9 @@ def run_init(
     # Step 0.6: Checkout target branch FIRST before scaffolding any files
     target_branch = resolve_branch_name(root, branch)
     base_ref = ctx.default_branch
-    verify_local = subprocess.run(["git", "rev-parse", "--verify", f"{base_ref}^{{commit}}"], cwd=root, capture_output=True, text=True)
-    verify_remote = subprocess.run(["git", "rev-parse", "--verify", f"origin/{base_ref}^{{commit}}"], cwd=root, capture_output=True, text=True)
-    if verify_local.returncode == 0:
-        proc = subprocess.run(["git", "checkout", "--no-track", "-b", target_branch, base_ref], cwd=root, capture_output=True, text=True)
-    elif verify_remote.returncode == 0:
-        proc = subprocess.run(["git", "checkout", "--no-track", "-b", target_branch, f"origin/{base_ref}"], cwd=root, capture_output=True, text=True)
+    start = setup_base(root, base_ref)
+    if start:
+        proc = subprocess.run(["git", "checkout", "--no-track", "-b", target_branch, start], cwd=root, capture_output=True, text=True)
     else:
         print(f"  ℹ️  Notice: Base branch '{base_ref}' not found locally or on origin; branching '{target_branch}' from HEAD.")
         proc = subprocess.run(["git", "checkout", "--no-track", "-b", target_branch], cwd=root, capture_output=True, text=True)
@@ -1467,10 +1735,10 @@ def run_init(
 
         # Step 4: Scaffold files
         scaffold_started = True
-        scaffold_workflow(root, default_branch=ctx.default_branch)
+        scaffold_workflow(root, default_branch=ctx.default_branch, interview=chosen_interview)
         scaffold_notes_workflow(root, default_branch=ctx.default_branch)
         scaffold_profile(root, profile_id=effective_profile)
-        scaffold_config(root, integration_branch=ctx.default_branch)
+        scaffold_config(root, integration_branch=ctx.default_branch, interview=chosen_interview)
         vendor_skill(root, source=skill_source, destinations=resolved_dests, allow_dirty=allow_dirty)
         if effective_slug and not skip_badge:
             inject_readme_badge(root, slug=effective_slug)
@@ -1532,6 +1800,7 @@ def run_init(
         ruleset=ruleset_res,
         pr_url=pr_url,
         destinations=resolved_dests,
+        interview=chosen_interview,
     )
 
 
@@ -1543,6 +1812,13 @@ def parse_args(args: Optional[list[str]] = None) -> argparse.Namespace:
         "--integration-branch",
         help="Branch pull requests merge into; written to .git-signoff/config.json and used by the workflow, "
         "the ruleset, and attest.py (default: detected, confirmed interactively)",
+    )
+    parser.add_argument(
+        "--interview",
+        choices=INTERVIEW_SETTINGS,
+        help="Whether a signoff may skip the interview: 'optional' lets it, and the skip is recorded and reported by the "
+        "check; 'required' does not. Written to the workflow and to .git-signoff/config.json (default: asked; "
+        "without a prompt, what the installed workflow does, or 'optional' on a first install)",
     )
     parser.add_argument("--skip-ruleset", action="store_true", help="Skip GitHub Ruleset creation")
     parser.add_argument("--skip-badge", action="store_true", help="Skip README badge injection")
@@ -1574,6 +1850,7 @@ def main() -> int:
             skill_source=args.skill_source,
             skill_target=args.skill_target,
             integration_branch=args.integration_branch,
+            interview=args.interview,
         )
         print(f"\n[3/5] 🌿 Created feature branch '{res.branch}' with scaffold commit.")
         root_dir = Path.cwd()
@@ -1586,6 +1863,13 @@ def main() -> int:
         hint = single_destination_hint(root_dir, res.destinations, args.skill_target)
         if hint:
             print(f"  ℹ️  {hint}")
+        if res.interview == "optional":
+            print(
+                "  ℹ️  Interview: optional. A signoff may record that the interview was skipped, and the check accepts "
+                "it and says so. Re-run with --interview required to turn that off."
+            )
+        else:
+            print("  ℹ️  Interview: required. Only a signoff with an interview satisfies the check.")
         
         # Surfacing ruleset status
         if res.ruleset.status == "created":

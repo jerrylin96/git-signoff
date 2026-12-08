@@ -1,0 +1,14 @@
+[SIGNOFF 2ac9e4a]: interview skipped, human accountability recorded
+
+Signoff-Spec-Version: 1.0
+Signoff-Status: INTERVIEW_SKIPPED_BY_HUMAN
+Signoff-Timestamp: 2026-12-03T19:50:49Z
+Signoff-Base-SHA: cb95a07c25744a5611f8e841df3b1440a61a9184
+Signoff-Reviewed-Commit-SHA: 2ac9e4a8bd42633526965b4b54ffedf8106838fb
+Signoff-Reviewed-Tree-SHA: 30242b2452d7f141d6fe7744cf0e6caf08c6d2dd
+Signoff-Harness-ID: unknown
+Signoff-Conversation-ID: unavailable
+Signoff-Transcript-Digest: unavailable
+Signoff-Transcript-Bytes: unavailable
+Signoff-Verified-By: reviewer@example.org
+Signoff-Agent: harness=unknown/N/A model=unavailable reasoning=N/A interview=skipped

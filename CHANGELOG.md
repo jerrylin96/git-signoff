@@ -5,7 +5,221 @@ the composite action (`verify-vX.Y`) and the initializer (`init-vN`) never
 move and are listed with the release that introduced them. Dates are the tag
 dates on `origin`.
 
-## Unreleased (`verify-v1.7`, `init-v10`, spec 3.8.1)
+## v0.6.0 — 2026-12-05 (`verify-v1.8`, `init-v11`, spec 3.9.0, escrow spec 1.0.2)
+
+- **Security:** closed a pull-request gate bypass in head mode's merge-commit
+  rule, present since `verify-v1.2` (issue class: a merge-commit check that
+  lets unreviewed changes through). A 2-parent merge passed when its second
+  parent was attested; its first parent was trusted by position. Merging the
+  protected branch into a branch nobody reviewed (`git merge main`, or GitHub's
+  *Update branch*, which the shipped ruleset's up-to-date requirement makes
+  routine) records the unreviewed tip first, so the branch passed. No parent
+  is trusted for its position now. Every parent of a clean merge must be
+  already part of a trusted base that the caller names (`verify_signoff.py
+  --base REV`, or the action's new `base` input), an ancestor of the other
+  parent (first parent only), attested as a commit, or itself such a merge.
+  Evidence that only matches a parent's *tree* does not count for a merge
+  parent: a merge depends on its parents' histories, and a commit built by
+  hand around a reviewed tree has whatever history its author gave it. The
+  exception is a parent with nothing but empty commits between its
+  attestation commit and it. An attestation commit with more than one parent
+  is rejected. Pins `verify-v1.2` through `verify-v1.7` keep the old
+  rule; move to `verify-v1.8`.
+- **Added** the action inputs `base` and `trusted-branches`. `base: auto`
+  (default) reads the trusted base from the event: the target branch as
+  GitHub merged the pull request (`pull_request`), the branch a merge group
+  is queued for (`merge_group`; the group's own parent commit would vouch for
+  an unattested pull request ahead of it), the branch tip before the push
+  (`push`). Only the default branch and the branches listed in
+  `trusted-branches` are used that way, whatever protection GitHub reports
+  for a branch; a pull request into, or a push or manual run on, any other
+  ref is judged against the default branch. The step logs its choice and
+  warns about a shallow checkout. `--base` and `base` read a short name as a
+  branch, never as a tag of the same name (which git reads first), take a
+  name under `refs/` for that ref only, and refuse a name two branches
+  answer to. `init-v11` scaffolds `trusted-branches` with the integration
+  branch, and quotes the branch name wherever a workflow names it (a plain
+  YAML scalar such as `1.10` or `True` is not that branch).
+- **Behavior changes** in head mode for adopters who move to `verify-v1.8`.
+  A workflow on `pull_request` and on `push` to the default branch needs no
+  change. Pull requests into another branch need that branch in
+  `trusted-branches`. A merge commit verified where no event says what its
+  branch held before (a tag or a manual run on a commit already on the
+  default branch, `schedule`, a direct `verify_signoff.py` run, a force-push
+  whose old tip is gone) passes only when both of its parents are attested
+  or it merged an up-to-date branch, until `base` / `--base` is given. A
+  branch covered only by its reviewed tree (squashed or rebased after its
+  interview) still passes as it stands, but not as the parent of a merge
+  into a base that has advanced: run `/git-signoff` on the updated branch.
+- **Changed** the head-mode report for nested merges: a commit reached along
+  several paths is written out once, and merges nested more than 100 deep
+  fail with a line that says so.
+- **Added** signing off without the interview, as a recorded decision.
+  `/git-signoff --skip-interview` (or the same request in the person's own
+  words, at any point) writes a **skip record**: the usual empty commit and
+  notes with the new status `INTERVIEW_SKIPPED_BY_HUMAN`, the subject
+  `interview skipped, human accountability recorded`, no `Signoff-Tradeoff` or
+  `Signoff-Risk`, `interview=skipped` in `Signoff-Agent`, and the person's
+  reason, when they gave one, as the paragraph. It records who took
+  responsibility for which commit and that nobody was interviewed; it claims
+  nothing about understanding. The pieces:
+  - `gsa-core.md` 3.9.0 defines the status (§2.1–§2.3, §4.1) and the rule for
+    verifiers (new §5.2): a skip record is a valid payload, is reported as a
+    skipped interview and never as an interview, satisfies a check by default
+    (`optional`), and is rejected where the verifier is configured to require
+    an interview (`required`). `Signoff-Spec-Version` stays `1.0`.
+  - `attest.py commit --skip-interview` writes the record. It replaces
+    `--level` and refuses `--level`, `--tradeoff` and `--risk` (exit 2). The
+    preparation record, the approval marker and `--ack-no-transcript` apply
+    as for any commit. It is refused (exit 2) where `.git-signoff/config.json`
+    says `"interview": "required"`, and (exit 3) on top of another skip
+    record. The helper never derives the status, and its self-check checks a
+    skip record as a skip record and an interview strictly as an interview.
+  - `verify_signoff.py --interview {required,optional}`, default `optional`,
+    and the action input `interview` with the same default. Under `optional` a
+    skip record passes and the report says `records that the interview was
+    skipped`; under `required` a skip record is evidence of nothing and the
+    failure says what was found. History mode counts a reviewed commit once, as
+    interviewed when it has both, and reports skip records separately.
+    `--audit` names the status.
+  - `init.py --interview {optional,required}` asks, and writes the answer to
+    the workflow and to the config. A first install defaults to `optional`;
+    running it over an existing install keeps what that workflow does (`optional`
+    when the verify step omits `interview` or sets `interview: optional`,
+    `required` when it sets `interview: required` or cannot be parsed cleanly).
+    What the workflow does is read strictly from the `with:` block of its
+    `jerrylin96/git-signoff/verify@` step, each one if it has several; the
+    same words in another step, a script or a comment are not read. The
+    installed workflow is read from the integration branch, where the setup
+    branch starts, whatever branch is checked out.
+  - An interview can follow a skip: `attest.py prepare` accepts a tip that is
+    a sound skip record, with a warning, and the attestation is written on
+    top of it. `attest.py targets` lists such a branch where the config
+    requires the interview.
+  - `attest.py commit` merges the remote's notes into the local ones before
+    it appends its own, where it used to do so only before the push
+    (`gsa-core.md` §2.5 item 2, a producer SHOULD). An interview recorded
+    from a clone that had not fetched the author's notes was a second note on
+    the tree the author's skip record already had one on, and the merge at
+    the push sorted the lines of the two together. A squash merge of that
+    branch then failed a check that requires the interview with `covered only
+    by a skip record (note on tree (cat_sort_uniq-merged))`, and `--audit`
+    found no attestation for it. The interview is now a block of its own
+    under the skip record, in HEAD mode and in target mode. With `--no-push`
+    and in a dry run no remote is contacted; a remote that cannot be reached
+    stops nothing; a rollback keeps what was merged in from the remote. Two
+    signoffs of one commit written at the same moment from two clones can
+    still be merged line by line.
+  - `SKILL.md` Section 4 has the procedure and the rule that the agent never
+    raises, suggests or infers a skip.
+  - Four conformance vectors (17 in total): two skip records written by the
+    reference producer, a `cat_sort_uniq`-merged note that holds a skip record
+    and an interview, and a skip record without its transcript outcome. The
+    in-toto mapping draft (0.1.2) omits `tradeoffs` and `risks` for a skip
+    record.
+- **Behavior notes** for the skip record. Pins before `verify-v1.8` reject the
+  new status as malformed, which fails closed; a branch that ends in a skip
+  record needs `verify-v1.8` (default `interview: optional`), or an interview
+  on top when `interview: required` is configured. The policy is a line in the
+  workflow file, which a pull request can edit like any other line of it;
+  `verify/README.md` ("Interview policy") says how to protect it.
+- **Renamed** the badge and the workflow from "attested by humans" to
+  "git-signoff". The badge is GitHub's rendering of the workflow's `name:`,
+  and one name serves both `interview` settings (`optional` and `required`)
+  without promising an interview when a skip record was accepted. `init-v11`
+  writes the new name. A re-run over an earlier install renames the workflow
+  and the alt text of the badge init wrote, and nothing else in the README. A
+  workflow installed by hand keeps its name until its `name:` line is edited.
+  The required check is the job, `verify-signoff`, and does not change;
+  anything of yours that refers to the workflow by name, such as a
+  `workflow_run` trigger, needs the new name.
+- **Changed** the verify action's last step to read `require` from the
+  environment, like its other inputs, instead of from the script text.
+- **Fixed** the failure line for a merge commit where Git cannot compute the
+  merge at all. Git before 2.38 has no `merge-tree --write-tree` (stock Ubuntu
+  22.04 ships 2.34), and the verifier reported "failed clean 3-way merge
+  calculation" there, which reads as a conflict. It now says that the commit
+  could not be checked, quotes Git's error, and names the requirement. The
+  verdict is unchanged: fail.
+- **Documented** what a pass does not establish (`gsa-core.md` §5.3,
+  informative, and `verify/README.md`): an attestation records its base
+  (`Signoff-Base-SHA`) as context for a reader, but a commit is covered
+  through `Signoff-Reviewed-Commit-SHA` or an exact
+  `Signoff-Reviewed-Tree-SHA`, and a tree match is not bound to that base, so
+  a commit that restores an earlier attested tree passes; a clean merge of
+  two attested histories passes without a review of the combination; Git
+  reads `.gitattributes` from the checkout when it computes a merge. Also new
+  there: which merge-queue method the check supports (merge commits), and the
+  minimum Git version.
+- **Changed** what the site and `verify/README.md` say a green badge means.
+  It is evidence of a signoff record under the workflow's interview policy:
+  by default (`interview: optional`) a completed comprehension interview or a
+  recorded skip, or under `interview: required` a completed interview only,
+  with a named human's declared accountability either way. They no longer say
+  that a green badge means a named human understands the code.
+- **Changed** `verify_signoff.clean_merge_pr_parent` to `clean_merge_parents`,
+  which returns both parents of a clean merge and ranks neither. Escrow
+  recovery no longer picks a merge parent by position (it could hand back
+  another pull request's transcript): it follows a parent only when exactly one
+  is an attestation commit, and `escrow-recover` now prints the attestation and
+  reviewed commit the transcript belongs to. `--audit` follows the same rule
+  (it took the second parent before) and its report says that the other
+  parent is not covered.
+- **Fixed** `--audit` reporting a match for a transcript shorter than the
+  attestation's `Signoff-Transcript-Bytes`, when the digest in the trailers
+  was that of the shorter file. It now reads up to that many bytes and fails
+  when the file holds fewer, before anything is hashed or exported. A file
+  that has grown since the signoff still passes.
+- **Changed** which attestation `--audit` checks, to the one the gate reports
+  for the same commit. An attestation commit is audited as itself and fails
+  when it is malformed (not empty, more than one parent, not attesting its
+  parent and its parent's tree); it used to fall through to notes and to
+  older attestations of the tree it sat on. Trailers in the message of any
+  other commit are no longer read. For such a commit an interview is audited
+  before a skip record wherever each is found (the commit's note, the tree's
+  note, the history), where the first record met used to win. A merge that is
+  not clean, or that Git cannot compute, is covered only by a note on itself,
+  and the failure gives the reason. An attestation of the commit's own tree
+  in its history is audited before a merge parent's, and a malformed
+  attestation parent fails. Every report names the reviewed commit and the
+  attestation commit or note the record came from.
+- **Added** an opt-in private Git transcript escrow pilot (`escrow.py` and
+  `ESCROW.md`): `attest.py commit --escrow-config FILE` encrypts the attested
+  transcript snapshot locally with `age` for native X25519 recipients and
+  publishes `transcript.age` plus `manifest.json` (`sha256:<64-hex>` recipient
+  public-key fingerprints) to a dedicated SHA-1 archive repository under a
+  repository-relative `Signoff-Transcript-Escrow: refs/heads/gsa-escrow/<32-hex>`
+  locator. Ordinary signoff and CI remain independent of escrow availability.
+  The locator is written only for a configuration that can be read and is
+  accepted. With a mistyped path, an unusable recipient key or an archive
+  that is the code repository, the signoff succeeds without one and
+  `escrow-store` can archive the transcript later.
+- **Added** `attest.py escrow-store` and `attest.py escrow-recover` for
+  post-commit retries, legacy digest-bearing attestations, and local decryption
+  with byte-length and SHA-256 verification (including recovery across intact
+  escrow notes and clean two-parent merges with one attestation-commit parent).
+- **Added** offline `--dry-run` escrow checks warning about missing or invalid
+  configuration, unusable recipient keys, missing `age` on `PATH`, `--no-push`,
+  or an unavailable transcript without contacting remote servers.
+- **Hardened** archive Git isolation across registered worktrees, effective push
+  URLs (including multiple `pushurl` values and `pushInsteadOf` rewrites),
+  global `init.defaultObjectFormat = sha256`, and `push.gpgSign` (preserving
+  explicit signing requirements when supported and reporting incompatibilities
+  clearly). The archive is refused when its address is the code repository's
+  under another spelling: letter case, a `.git` suffix, doubled or dotted path
+  segments, a trailing dot on the host, or SSH and HTTPS on different ports.
+  The worktree check also runs on Git older than 2.36, which has no
+  `git worktree list -z`.
+- **Updated** `verify_signoff.py` to enforce single-valued
+  `Signoff-Transcript-Escrow` trailers and `gsa-escrow.md` §3.2–§3.3 to match
+  the pilot's manifest fingerprint encoding and repository-relative locators.
+- **Delivery:** new immutable `init-v11` and `verify-v1.8` pins, published on
+  merge, and the first project release since `v0.5.0`. The project, helper
+  and citation versions move to `0.6.0` together (`pyproject.toml`,
+  `attest.py --version`, `CITATION.cff`). The two pin updates below shipped
+  as pins without a release of their own and are part of this one.
+
+## Previous pin update (`verify-v1.6` → `verify-v1.7`, `init-v9` → `init-v10`, spec 3.8.1)
 
 - **Added** `/git-signoff --explain`: a guided, read-only walkthrough with
   source-grounded rationale, Q&A, and explicit coverage. It can precede a
@@ -33,7 +247,7 @@ dates on `origin`.
   the project/helper version and Zenodo citation metadata remain at v0.5.0
   until a project release is cut.
 
-## Previous pin update (`verify-v1.5` → `verify-v1.6`, `init-v8` → `init-v9`, spec 3.8.0)
+## Earlier pin update (`verify-v1.5` → `verify-v1.6`, `init-v8` → `init-v9`, spec 3.8.0)
 
 Three fixes from an external review of the merged `verify-v1.5` range, shipped
 as `verify-v1.6` and `init-v9` (pins never move; `tag.yml` creates both at

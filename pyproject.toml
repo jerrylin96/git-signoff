@@ -1,11 +1,11 @@
 # No Python package is built or installed from this repository. The adoption
 # path is the curl-run init.py plus the vendored skill folder
-# (skills/git-signoff/: SKILL.md, attest.py, verify_signoff.py), all standard
+# (skills/git-signoff/: SKILL.md, attest.py, verify_signoff.py, escrow.py), all standard
 # library. [project] exists only so release.yml can read the version; the
 # "Private" classifier makes PyPI refuse an upload should anyone try.
 [project]
 name = "git-signoff"
-version = "0.5.0"
+version = "0.6.0"
 description = "Git Signoff Attestation (GSA) Protocol v1.0 — Socratic human-comprehension attestations in git (not distributed on PyPI)"
 readme = "README.md"
 license = { text = "MIT" }

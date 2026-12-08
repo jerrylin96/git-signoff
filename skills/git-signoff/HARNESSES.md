@@ -2,21 +2,24 @@
 
 How to install and run `/git-signoff` on each agent harness. The skill is
 one self-contained folder: the interview prompt (`SKILL.md`), the
-deterministic producer (`attest.py`), and the verifier (`verify_signoff.py`).
-Nothing is installed by name and no Python package is required — the
-initializer, the producer, and the verifier are standard-library scripts
-(Python 3.10+). Canonical protocol: [specs/gsa-core.md](specs/gsa-core.md).
+deterministic producer (`attest.py`), the verifier (`verify_signoff.py`),
+and the optional private Git transcript escrow helper (`escrow.py`, documented
+in [ESCROW.md](ESCROW.md)). Nothing is installed by name and no Python package
+is required — the initializer, the producer, the verifier, and the escrow
+helper are standard-library scripts (Python 3.10+; `age` is needed only when
+opting into transcript escrow). Canonical protocol:
+[specs/gsa-core.md](specs/gsa-core.md).
 
 ## Portability Rules
 
 1. **Copy the entire `git-signoff/` folder**, including `specs/`, `attest.py`,
-   and `verify_signoff.py`, so relative links (e.g. `specs/gsa-core.md`) keep
-   resolving and the helper finds its sibling verifier. Never copy `SKILL.md`
-   alone. Licensing inside the folder: `attest.py`, `verify_signoff.py`, and
-   the Markdown guidance are MIT like the rest of the repository's code
-   (`LICENSE` in this folder); the documents under `specs/` are under the
-   Apache License 2.0 (`specs/LICENSE`, stated in each file). Neither license
-   covers the other's files.
+   `verify_signoff.py`, `escrow.py`, and `ESCROW.md`, so relative links (e.g.
+   `specs/gsa-core.md`) keep resolving and the helper finds its sibling Python
+   files. Never copy `SKILL.md` alone. Licensing inside the folder:
+   `attest.py`, `verify_signoff.py`, `escrow.py`, and the Markdown guidance are
+   MIT like the rest of the repository's code (`LICENSE` in this folder); the
+   documents under `specs/` are under the Apache License 2.0 (`specs/LICENSE`,
+   stated in each file). Neither license covers the other's files.
 2. **All links are relative** — enforced by `scripts/tests/test_skill_references.py`
    (no `file://` links).
 3. **Cross-skill references degrade gracefully outside Antigravity.** On
@@ -133,6 +136,23 @@ dogfoods via symlinks at both `.claude/skills/git-signoff` and
 `.agents/skills/git-signoff` to its own `skills/git-signoff/`; that symlink pattern is
 for this repo only.
 
+**Migration note (2026-12, `init-v11`):** re-running the initializer rewrites
+`.github/workflows/git-signoff.yml` under the name `git-signoff` (what the
+badge shows; the alt text of a badge the initializer wrote under an earlier
+name is renamed with it), pins `verify@verify-v1.8` and `recover@verify-v1.8`,
+and gives the verify step two inputs: `trusted-branches`, naming the
+integration branch, and `interview` (`optional` by default, or `required` with
+`--interview required` / at the prompt). `.git-signoff/config.json` gains the
+same `"interview"` setting; an existing `interview: required` setting on the
+verify step is preserved on re-run. `verify-v1.8` closes a pull-request gate
+bypass in the merge-commit rule of `verify-v1.2` through `verify-v1.7`: no
+merge parent is trusted for its position any more, and each has to be
+attested as a commit or be part of the trusted base the action reads from
+the event. A workflow on `pull_request` and on `push` to the integration
+branch needs no other change; pull requests into another branch need that
+branch in `trusted-branches`. Existing attestations verify as before, and
+the required check keeps its name (`verify-signoff`).
+
 **Migration note (2026-09, `init-v9`):** re-running the initializer rewrites
 `.github/workflows/git-signoff.yml` with a `permissions:` block (`contents:
 read`, `pull-requests: read`) and pins `verify@verify-v1.6` and
@@ -202,15 +222,20 @@ Web-specific caveats:
   to the git-log lookup (GSA §5.1), and this repository's notes-recovery
   workflow rebuilds the ref on merge. Recover the notes mirror by hand from
   any unrestricted clone if needed — the note body is byte-identical to the
-  attestation commit message:
+  attestation commit message. Fetch and merge the remote's notes first, so
+  that the body is appended to what the remote already has on that commit
+  and tree (appended in a clone without them, the two notes are later merged
+  line by line and no attestation can be read out of the result):
   ```bash
+  git fetch origin +refs/notes/signoff:refs/notes/signoff-remote &&
+      git notes --ref=signoff merge -s cat_sort_uniq refs/notes/signoff-remote
   NOTE_BODY=$(git log -1 --format=%B <attestation-sha>)
   git notes --ref=signoff append -m "$NOTE_BODY" <reviewed-commit-sha>
   git notes --ref=signoff append -m "$NOTE_BODY" <reviewed-tree-sha>
-  git fetch origin +refs/notes/signoff:refs/notes/signoff-remote &&
-      git notes --ref=signoff merge -s cat_sort_uniq refs/notes/signoff-remote
   git push origin refs/notes/signoff
   ```
+  If the push is rejected because the remote's notes moved meanwhile, run
+  the fetch and the merge again and push.
 
 ### Verified-By resolution (all harnesses)
 
@@ -290,7 +315,9 @@ one. Per-harness sources:
 | Generic / other | `N/A` | transcript scan → self-report | `N/A` |
 
 `interview=` records the intensity level actually run (cursory / standard /
-skeptical, post-escalation) and the active profile's `Profile-ID`. When no
+skeptical, post-escalation) and the active profile's `Profile-ID`. A skip
+record (SKILL.md Section 4) ends in `interview=skipped` instead: no level was
+run and no profile was applied. When no
 explicit modifier (`--quick` / `--deep`) is supplied, `/git-signoff` uses
 **adaptive intensity by default** — dynamically evaluating range diff semantics
 and blast radius per SKILL.md's classification precedence: Tier 0 (`cursory`

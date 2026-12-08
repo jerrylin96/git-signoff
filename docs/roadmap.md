@@ -29,7 +29,7 @@ Take signoff from a local experimental tool to production-ready for a growing us
 - [x] **Gate 0: Notes-recovery automation**: Automated CI workflow (`.github/workflows/notes-recovery.yml` running `scripts/recover_notes.py`) reconstructs `refs/notes/signoff` server-side from `[SIGNOFF *]` commit messages on pushes to `main`. Verified live on `main` (`refs/notes/signoff` resolves on origin).
 - [x] **Gate 1: Dedicated project website**: Shipped static site (`site/index.html`) deployed via GitHub Pages (`.github/workflows/pages.yml`). Live at `https://jerrylin96.github.io/git-signoff/`. Remaining open user action: purchase custom domain (top credibility item).
 - [x] **Gate 2: Cloud concept promoted to reviewed spec**: Shipped reviewed specification draft in `skills/git-signoff/specs/gsa-escrow.md`. Establishes user-owned storage and client-side encryption as normative baseline.
-- [ ] **Gate 3: Cloud storage for conversations**: Transcript escrow implementation per `gsa-escrow.md` (deferred pending demand evidence).
+- [ ] **Gate 3: Cloud storage for conversations**: The [private Git pilot](../skills/git-signoff/ESCROW.md) implements the user-owned Git target. Bucket support and an operated service remain deferred pending demand evidence.
 
 #### Operational Checklist & Standardization:
 - [x] **Pin Tag**: Tag `verify-v1` created and verified on origin (`f01ac253`), self-healed via `.github/workflows/tag.yml`.

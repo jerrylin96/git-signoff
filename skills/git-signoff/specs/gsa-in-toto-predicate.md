@@ -1,6 +1,6 @@
 # Draft: GSA as an in-toto Attestation Predicate Type
 
-**Document Version:** 0.1.1 (license only: relicensed from the Community Specification License 1.0 to the Apache License 2.0; no normative change. Previous: 0.1.0.)  
+**Document Version:** 0.1.2 (mapping rules 2 and 7 cover the skip record that gsa-core 3.9.0 adds. Previous: 0.1.1, license only: relicensed from the Community Specification License 1.0 to the Apache License 2.0.)  
 **Status:** Draft / Informative (open-standard milestone 4, ecosystem interop) — not yet submitted to the in-toto attestation registry.  
 **Canonical Location:** `skills/git-signoff/specs/gsa-in-toto-predicate.md`  
 **License:** Copyright 2026 Jerry Lin. [Apache License, Version 2.0](LICENSE) (SPDX: `Apache-2.0`)  
@@ -74,7 +74,8 @@ rebases (gsa-core §5) — the reviewed tree.
    `none` sentinel mapping to `[]`.
 2. `unavailable` sentinels map to JSON `null` (`conversationId`,
    `transcriptDigest`, `transcriptBytes`); a `null` transcript digest
-   corresponds exactly to `VERIFIED_BY_HUMAN_NO_TRANSCRIPT_DIGEST`.
+   corresponds to `VERIFIED_BY_HUMAN_NO_TRANSCRIPT_DIGEST`, or to a skip
+   record written without a transcript (rule 7).
 3. `Signoff-Agent` is carried as the opaque string it is defined to be
    (gsa-core §2.3 backward compatibility); consumers MAY parse the token
    grammar but MUST NOT reject on it.
@@ -89,6 +90,14 @@ rebases (gsa-core §5) — the reviewed tree.
    reconstruct the predicate from the attestation commit/note and compare
    field-for-field; a mismatch invalidates the projection, never the git
    record.
+7. Skip records (gsa-core 3.9.0, §2.2): a record whose status is
+   `INTERVIEW_SKIPPED_BY_HUMAN` projects like any other, except that
+   `tradeoffs` and `risks` are omitted. The trailers are absent from the
+   record because nothing was examined, and `[]` would say that nothing was
+   found. A consumer MUST NOT read such a statement as evidence of an
+   interview. Whether it satisfies a policy is the consumer's decision
+   (gsa-core §5.2: accepted by default alongside completed interviews, and
+   rejected where the consumer requires an interview).
 
 ## Open questions before registry submission
 

@@ -1,14 +1,15 @@
 # git-signoff — Git Signoff Attestation (GSA)
 
-[![attested by humans](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml)
+[![git-signoff](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml)
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.22683016-blue)](https://doi.org/10.5281/zenodo.22683016)
 
-**Verify that a human actually understands an AI-assisted diff before it merges.**
+**Put a human's understanding of an AI-assisted diff to the test before it merges.**
 
 Not `git commit --signoff` (the Developer Certificate of Origin trailer), and
 not an approval button: a sign-off button records that someone clicked, a GSA
-attestation records that someone understood — and it lives in your git
-history, not in a hosted dashboard.
+attestation records that someone was interviewed on the change and answered
+for it (or says plainly that they skipped the interview) — and it lives in
+your git history, not in a hosted dashboard.
 
 `/git-signoff` flips the usual review direction: instead of you interrogating the
 AI's code, the AI interviews **you** — then records the outcome as a
@@ -30,7 +31,7 @@ questions across four fixed axes:
 Vague answers don't pass. If you hand-wave, the agent pauses, explains the
 relevant mechanics, and re-probes with a concrete scenario. When you do pass,
 it writes an empty signed commit plus a mirrored git note
-(`refs/notes/signoff`) recording who understood what, when, and at exactly
+(`refs/notes/signoff`) recording who answered for what, when, and at exactly
 which state of the code — a record that survives squash merges and branch
 deletion. The goal is preventing *cognitive surrender*: rubber-stamping AI
 output nobody actually understands.
@@ -50,7 +51,7 @@ stability, statistical validity (leakage, multiple comparisons), uncertainty
 quantification, and reproducibility (seeds, environments, data provenance).
 And at the research frontier there is no oracle to check against —
 `/git-signoff` deliberately does not claim to verify that the science is *right*;
-it verifies that **you** know the assumptions, the validity regimes, and how
+it probes whether **you** know the assumptions, the validity regimes, and how
 you'd notice drift outside them. That is exactly the part a human must own.
 
 ## Quickstart: Set up any repo in 60 seconds
@@ -80,17 +81,17 @@ Inside your repository root, run the zero-touch initializer (Python 3.10+ stdlib
 
 ```bash
 # Standard software engineering profile:
-curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v10/init.py -o /tmp/signoff-init.py && python3 /tmp/signoff-init.py
+curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v11/init.py -o /tmp/signoff-init.py && python3 /tmp/signoff-init.py
 
 # Scientific & research computing profile (math, physics, bio, climate, ML):
-curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v10/init.py -o /tmp/signoff-init.py && python3 /tmp/signoff-init.py --profile domain-science
+curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v11/init.py -o /tmp/signoff-init.py && python3 /tmp/signoff-init.py --profile domain-science
 ```
 
 The script automatically:
 1. Detects your repo, branch, and stack (suggests science or general software profile).
 2. Vendors the `/git-signoff` skill into `.claude/skills/git-signoff/` and/or `.agents/skills/git-signoff` (cross-client convention, auto-detected from repository markers, or explicitly chosen via `--skill-target {auto,claude,agents,both}`) — committed with your repo, it loads for every collaborator, across Claude Code, Antigravity, Codex, Cursor, and other agent harnesses alike, with nothing account-scoped to install.
-3. Scaffolds `.github/workflows/git-signoff.yml` and `.git-signoff/profile.md`.
-4. Injects the **attested by humans** badge into your `README.md`.
+3. Scaffolds `.github/workflows/git-signoff.yml` and `.git-signoff/profile.md`, and asks whether a signoff may [skip the interview](#signing-off-without-the-interview) here (`--interview optional` or `--interview required`).
+4. Injects the **git-signoff** badge into your `README.md`.
 5. Automates GitHub Ruleset protection (via `gh` CLI or a 1-click settings link).
 6. Creates feature branch `git-signoff/init` with your scaffolded setup ready for you to run `/git-signoff` and merge.
 
@@ -114,9 +115,50 @@ AI: ✅ Attestation commit [SIGNOFF a1b2c3d] created! Your badge is green.
 ## How to use it: four steps
 
 1. **Install** — run the 60-second initializer above, or pick the one row for your harness below.
-2. **Open the PR** — review the diff as usual (when the branch's commits are well-structured, reading them one at a time shows what changed when and why far better than one squashed diff); the `verify-signoff` check runs red until the branch ends in a valid attestation. Attest *after* the diff is final: the attestation must be the last commit on the branch, so pushing anything after it turns the check red again (just re-run `/git-signoff`).
+2. **Open the PR** — review the diff as usual (when the branch's commits are well-structured, reading them one at a time shows what changed when and why far better than one squashed diff); the `verify-signoff` check runs red until the branch ends in a valid attestation. Attest *after* the diff is final and the branch is up to date with its target: the attestation covers the code as it was reviewed, so pushing further work after it turns the check red again (just re-run `/git-signoff`). Updating the branch from its target afterwards keeps the pull-request check green, but a squash or rebase merge then lands a tree no interview covered: re-run `/git-signoff` first ([merge strategies](verify/README.md#supported-merge-strategies)).
 3. **Run** — from the branch you want to merge, type `/git-signoff`; or, from wherever you sit (typically the integration branch), `/git-signoff <branch>` — the attestation is pushed to that branch and your checkout is not touched. With no branch named on the integration branch, the agent lists the branches awaiting review for you to pick. (Adaptive default auto-selects intensity from the diff; `--deep` for skeptical rigor, `--quick` for low-risk diffs subject to safety clamps.)
 4. **Answer, confirm, merge** — respond in your own words, acknowledge the named trade-offs and risks, confirm your email. The attestation commit and note are created and pushed with your branch; when `verify-signoff` turns green, merge as usual.
+
+## Signing off without the interview
+
+Sometimes you know the change and do not want the questions. Say so:
+`/git-signoff --skip-interview`, or "skip the interview" at any point, also in
+the middle of one. The agent asks nothing further. You confirm your email and
+it writes a **skip record**, which is the same empty commit and note with a
+different status:
+
+```text
+[SIGNOFF <short-sha>]: interview skipped, human accountability recorded
+
+Signoff-Status: INTERVIEW_SKIPPED_BY_HUMAN
+Signoff-Reviewed-Commit-SHA: ...
+Signoff-Verified-By: you@example.com
+```
+
+A skip record says who took responsibility for exactly which commit, and that
+nobody was interviewed about it. It makes no claim about understanding, and it
+carries no trade-offs or risks, because none were examined. You may give a
+reason in a sentence; it is stored with the record.
+
+- **It is your decision, never the agent's.** The skill forbids the agent to
+  raise, suggest or infer a skip. It records one only when you ask for it.
+- **The check decides whether it counts.** By default (`interview: optional`),
+  the verify step accepts both completed interviews and skip records, and its
+  log says `records that the interview was skipped` where an interview says
+  `is a valid attestation`. Set `interview: required` when every signoff must
+  complete an interview. The initializer asks which you want (`optional` by
+  default) and writes the answer into both the workflow and
+  `.git-signoff/config.json`; under `required`, `/git-signoff --skip-interview`
+  is refused before anything is written.
+- **It does not close the door.** Run `/git-signoff` on the same branch later
+  and the interview is recorded on top of the skip record.
+
+One badge covers both settings, so the workflow file says what a green badge
+means on a given repository. By default (`interview: optional`) it means that
+every merged change carries a named person's signoff, interviewed or not;
+under `interview: required` it requires a completed interview. The setting
+is a line in a workflow file: protect that file as you protect the rest of
+your CI ([details](verify/README.md#interview-policy)).
 
 ---
 
@@ -153,9 +195,11 @@ On the machine where the signoff interview occurred, the reviewer runs the verif
 ```bash
 python3 .claude/skills/git-signoff/verify_signoff.py --audit HEAD --export /tmp/transcript.jsonl
 ```
-The verifier resolves the local transcript for the harness (`claude-code`, `antigravity-cli`, `codex-cli`, etc.), checks that the first $N$ bytes match the `Signoff-Transcript-Digest` trailer, and writes the snapshot to the specified path:
+The verifier resolves the local transcript for the harness (`claude-code`, `antigravity-cli`, `codex-cli`, etc.), checks that the first $N$ bytes (`Signoff-Transcript-Bytes`) match the `Signoff-Transcript-Digest` trailer, and writes the snapshot to the specified path. A file that holds fewer than $N$ bytes fails; one that has grown since the signoff passes. The report names the attestation that was checked:
 ```text
 ✅ VALID MATCH: Transcript SHA-256 matches sha256:1675b6...
+  Reviewed commit: 979cb450d23460cfa98eabcada909b22f38c7346
+  Attestation: 5bec5ee31eb7955b56072a0c44fe85f08bbd0939
   Harness: claude-code
   Conversation ID: 979cb45-session
   Bytes verified: 8432
@@ -175,15 +219,16 @@ The verifier recomputes the SHA-256 digest and confirms it matches the git attes
 ## Installation
 
 One channel, everywhere: the skill is a self-contained folder — the
-interview prompt (`SKILL.md`), the deterministic producer (`attest.py`) and
-the verifier (`verify_signoff.py`), both standard-library Python — that lives
-*in the repository under review*. Committed once, `/git-signoff` works for
+interview prompt (`SKILL.md`), the deterministic producer (`attest.py`),
+the verifier (`verify_signoff.py`), and the optional transcript escrow helper
+(`escrow.py`), all standard-library Python — that lives *in the repository
+under review*. Committed once, `/git-signoff` works for
 every collaborator — no plugins, no marketplaces, no downloads, nothing
 account-scoped, nothing to pip-install.
 
 | Where you work | One-time action |
 |---|---|
-| **Any repository (Zero-touch)** | `curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v10/init.py -o /tmp/signoff-init.py && python3 /tmp/signoff-init.py` (use `--skill-target {auto,claude,agents,both}` to control destinations) |
+| **Any repository (Zero-touch)** | `curl -fsSL https://raw.githubusercontent.com/jerrylin96/git-signoff/init-v11/init.py -o /tmp/signoff-init.py && python3 /tmp/signoff-init.py` (use `--skill-target {auto,claude,agents,both}` to control destinations) |
 | **Any repository (manual)** | Copy this repo's `skills/git-signoff/` folder to `<your-repo>/.claude/skills/git-signoff/` (Claude Code) or `<your-repo>/.agents/skills/git-signoff/` (Antigravity, Codex, Cursor, etc.) and commit before running the initializer; an untracked skill destination now aborts as an unrelated working-tree change. Update by re-copying (or re-running the initializer) on new releases. |
 | **Other harnesses (Antigravity, Codex, Cursor, …)** | Same folder, cross-client convention: copy `skills/git-signoff/` into `.agents/skills/git-signoff` (or `.claude/skills/git-signoff`) and set the transcript adapter env vars — full matrix in [HARNESSES.md](skills/git-signoff/HARNESSES.md). |
 
@@ -276,14 +321,19 @@ Signoff-Verified-By: you@example.com
 Signoff-Agent: harness=claude-code/2.x model=... reasoning=... interview=standard/software-general
 ```
 
+`Signoff-Status` takes one of three values: `VERIFIED_BY_HUMAN`,
+`VERIFIED_BY_HUMAN_NO_TRANSCRIPT_DIGEST` (the interview was held and its
+transcript could not be hashed), and `INTERVIEW_SKIPPED_BY_HUMAN` (no
+interview: a [skip record](#signing-off-without-the-interview)).
+
 Verification survives squash merges via the reviewed **tree SHA** and the
 notes mirror — lookup order in [gsa-core.md §5](skills/git-signoff/specs/gsa-core.md).
 
-**Show it: the badge & CI gate.** A two-minute GitHub Actions check turns attestations into a visible, enforceable claim — PRs fail until the branch ends in a valid attestation, and your README carries an **attested by humans** badge (the one at the top of this file):
+**Show it: the badge & CI gate.** A two-minute GitHub Actions check turns attestations into a visible, enforceable claim — PRs fail until the branch ends in a valid attestation, and your README carries a **git-signoff** badge (the one at the top of this file):
 
 ```yaml
 # .github/workflows/git-signoff.yml
-name: attested by humans
+name: git-signoff
 on:
   pull_request:
   push:
@@ -298,14 +348,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # full history — attestations live in it
-      - uses: jerrylin96/git-signoff/verify@verify-v1.7
+      - uses: jerrylin96/git-signoff/verify@verify-v1.8
+        # with:
+        #   interview: required   # reject skip records and require an interview (default: optional)
 ```
 
-Supports standard merge strategies: **2-parent PR merges** (verifies clean merge tree & attested PR head in `head` mode), **fast-forward merges** (`head` mode), **squash merges** (`history` mode; in `head` mode when base is unchanged), and **rebase merges** (`history` mode; in `head` mode, re-run `/git-signoff` after rebase). Enforce strictly with preconfigured [`ruleset.json`](verify/ruleset.json). Full setup & badge markdown: [`verify/`](verify/README.md).
+Supports standard merge strategies: **2-parent merges**, both pull-request merges and *Update branch* (`head` mode verifies the clean merge tree and that each parent is attested as a commit or already on the base branch), **fast-forward merges** (`head` mode), **squash merges** (`history` mode; in `head` mode when base is unchanged), and **rebase merges** (`history` mode; in `head` mode, re-run `/git-signoff` after rebase). Enforce strictly with preconfigured [`ruleset.json`](verify/ruleset.json). Full setup & badge markdown: [`verify/`](verify/README.md).
 
 The protocol is harness-, model-, and vendor-neutral, and nothing is
 installed by name: the initializer is a curl-run script, and the skill folder
-carries the interview prompt plus two standard-library Python files. The
+carries the interview prompt and the standard-library Python helpers. The
 agent conducts the interview; **`attest.py`** does every mechanical step
 deterministically — it resolves the SHAs, snapshots the transcript once,
 requires an approval marker naming the reviewed commit to be present in that
@@ -331,22 +383,26 @@ every surface; [docs/roadmap.md#phase-4-amendment-2026-08-30](docs/roadmap.md#ph
 
 ## Status & roadmap
 
-**v0.5.0** ships the researcher-facing feature set described above —
+**v0.6.0** ships the researcher-facing feature set described above —
 repo-local profiles, the default-on science guard, and profile provenance
 digests — plus the deterministic producer `attest.py` with approval-marker
 binding, on a single distribution channel (the vendored skill folder),
 verified end-to-end by scripted mechanics checks plus live interview runs:
 this repository signs off its own branches, and the resulting attestations
 are in its history (`git log --grep='SIGNOFF'`).
+Since v0.5.0 it adds signing off a branch from any checkout
+(`/git-signoff <branch>`), the explain and practice modes, the recorded
+option to skip the interview, and a stricter rule for merge commits in the
+verifier; [CHANGELOG.md](CHANGELOG.md) has the full list.
 Phase 5 (tracked in [docs/roadmap.md](docs/roadmap.md))
 adds the production surface: a [project website](https://jerrylin96.github.io/git-signoff/),
-the [attested-by-humans badge + CI verifier](verify/README.md),
+the [git-signoff badge + CI verifier](verify/README.md),
 automated `refs/notes/signoff` recovery, an openly licensed
 [protocol specification](skills/git-signoff/specs/gsa-core.md) with
 [conformance vectors](conformance/README.md) for third-party implementations, and a reviewed
 [transcript-escrow spec](skills/git-signoff/specs/gsa-escrow.md) whose
 privacy baseline is user-owned storage with client-side encryption.
-Cloud escrow implementation remains next.
+An opt-in [private Git escrow pilot](skills/git-signoff/ESCROW.md) adds local encryption and recovery.
 
 ## Development
 
@@ -368,17 +424,18 @@ a release cannot know its own version DOI, since Zenodo mints that only after
 the release is published. Version DOIs are listed on the Zenodo record
 (v0.5.0 is `10.5281/zenodo.22683017`) for citing one exact snapshot. `CITATION.cff` in the repository root carries the citation
 metadata (GitHub's "Cite this repository" button reads it), and
-[`docs/reference.md`](docs/reference.md) documents the protocol version each
-release implements.
+[`CHANGELOG.md`](CHANGELOG.md) names, for each release, the verifier and
+initializer pins and the specification version it ships.
 
 ```text
-Lin, J. (2026). git-signoff: Git Signoff Attestation (GSA) (v0.5.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.22683016
+Lin, J. (2026). git-signoff: Git Signoff Attestation (GSA) (v0.6.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.22683016
 ```
 
 ## License
 
 All software in this repository — `init.py`, the vendored skill folder
-(`attest.py`, `verify_signoff.py`, `SKILL.md`, profiles), the composite
+(`attest.py`, `verify_signoff.py`, `escrow.py`, `SKILL.md`, `ESCROW.md`,
+`HARNESSES.md`, profiles), the composite
 action under `verify/`, the conformance vectors, tests, and site — is
 [MIT](LICENSE) licensed. The three protocol documents under
 `skills/git-signoff/specs/` are licensed under the

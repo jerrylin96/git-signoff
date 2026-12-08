@@ -35,7 +35,7 @@ def test_site_covers_install_channel_and_links():
     html = _html()
     # Candidate distribution channels: skill folders vendored into target repo.
     assert ".claude/skills/git-signoff/" in html
-    assert "raw.githubusercontent.com/jerrylin96/git-signoff/init-v10/init.py" in html
+    assert "raw.githubusercontent.com/jerrylin96/git-signoff/init-v11/init.py" in html
     assert ".agents/skills/git-signoff" in html
     assert "skills/git-signoff/specs/gsa-core.md" in html
     assert "HARNESSES.md" in html
@@ -54,9 +54,61 @@ def test_site_covers_audit_walkthrough():
 
 def test_site_advertises_badge_and_verifier():
     html = _html()
-    assert "attested by humans" in html
-    assert "jerrylin96/git-signoff/verify@verify-v1.7" in html
+    assert 'aria-label="Badge reading: git-signoff, passing"' in html
+    assert '<span class="l">git-signoff</span><span class="r">passing</span>' in html
+    assert "name: git-signoff\n" in html
+    for legacy in ("attested by humans", "signed off by humans"):
+        assert legacy not in html, f"the badge is named 'git-signoff'; the site must not show {legacy!r}"
+    assert "jerrylin96/git-signoff/verify@verify-v1.8" in html
     assert "verify@main" not in html, "site must show the pinned verifier tag, like README and the scaffold"
+
+
+# What a pass means is said in three places: the site's badge note, the
+# README of the action, and the specification. They have to say the same, and
+# none may say more than the check establishes.
+
+REPO_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+
+
+def _doc(name):
+    with open(os.path.join(REPO_ROOT, name), encoding="utf-8") as f:
+        return " ".join(f.read().split())  # one line: a claim must not hide in a line break
+
+
+def _plain(fragment):
+    return " ".join(re.sub(r"<[^>]+>", "", fragment).split())
+
+
+def test_site_and_readme_say_what_a_green_badge_is_evidence_of():
+    """One badge serves both interview settings. It is evidence of a record:
+    a completed interview, or under `interview: optional` a completed
+    interview or a recorded skip, with a named human's declared
+    accountability. It is not proof that anyone understands the code."""
+    note = re.search(r'<span class="badge-note">(.*?)</span>', _html(), re.S)
+    assert note, "the site's badge note is gone"
+    readme = _doc("verify/README.md")
+    section = re.search(r"## What a green badge means — and doesn't (.*?) A pass is a statement about one commit", readme)
+    assert section, "verify/README.md no longer has the section on what a green badge means"
+    for where, text in (("site/index.html", _plain(note.group(1))), ("verify/README.md", section.group(1))):
+        assert "interview: required" in text and "interview: optional" in text, where
+        assert "accountability" in text and "skip" in text, where
+        assert re.search(r"not proof that (the code is understood|this person understands the code)", text), where
+        for claim in ("understood this code", "a named human understands it", "no more, no less", "exactly the claim"):
+            assert claim not in text, f"{where} claims understanding outright: {claim!r}"
+
+
+def test_docs_say_that_the_base_is_recorded_and_not_what_coverage_is_bound_to():
+    """Signoff-Base-SHA is a mandatory trailer, so an attestation does name a
+    base. What the check does not do is bind a tree match to it."""
+    for name in ("verify/README.md", "skills/git-signoff/specs/gsa-core.md", "CHANGELOG.md"):
+        text = _doc(name)
+        for wrong in ("names a commit and a tree, not a base", "names a commit and a tree but no base"):
+            assert wrong not in text, f"{name}: {wrong!r}"
+        consequence = re.search(r"restores (a tree attested earlier|an earlier attested tree)", text)
+        assert consequence, f"{name} no longer says what follows from it"
+        reason = text[max(0, consequence.start() - 600):consequence.start()]
+        for trailer in ("`Signoff-Base-SHA`", "`Signoff-Reviewed-Commit-SHA`", "`Signoff-Reviewed-Tree-SHA`"):
+            assert trailer in reason, f"{name}: the reason given does not name {trailer}"
 
 
 def test_site_section_numbers_are_sequential():
