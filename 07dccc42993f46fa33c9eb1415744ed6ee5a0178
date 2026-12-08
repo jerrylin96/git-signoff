@@ -1,0 +1,22 @@
+[SIGNOFF 5802758]: human comprehension and risk attestation
+
+Skeptical interview of origin/main..add-paper at 5802758 (34 commits plus a paper-figures correction, 50 files): merge-parent verification, escrow, notes merge, init interview setting, conformance vectors, tag workflow, paper draft. Main interview covered 23cde69; the paper-only delta to 5802758 was interviewed in the same conversation.
+
+Signoff-Spec-Version: 1.0
+Signoff-Status: VERIFIED_BY_HUMAN
+Signoff-Timestamp: 2026-12-08T19:10:35Z
+Signoff-Base-SHA: c8928804f9cf6eb659e54b7e686fbc4c0faa626f
+Signoff-Reviewed-Commit-SHA: 58027582e22ad1a3c56b4473ae66d7d4821640c9
+Signoff-Reviewed-Tree-SHA: 07dccc42993f46fa33c9eb1415744ed6ee5a0178
+Signoff-Harness-ID: claude-code
+Signoff-Conversation-ID: b2625fcf-d6d6-5ddd-ad5a-598ec2fa52bc
+Signoff-Transcript-Digest: sha256:c71c40e8d5df204e13bddc9f68bc6c07ee9252073d64089f2356fc41657a6c02
+Signoff-Transcript-Bytes: 1407549
+Signoff-Tradeoff: Re-running init on a repo pinned to verify-v1.2 through v1.7 that omits the interview input silently switches it to optional; accepted because there are few adopters and no backward-compatibility obligation
+Signoff-Tradeoff: Merging makes the verify-v1.8 and init-v11 pins immutable; a bug found later needs a new pin and release
+Signoff-Risk: Paper figures were corrected by the owner after the main interview (15 to 208 of 1000 members across four cBottle-video ensembles, cross-validated R2 0.33 to 0.40, could-overwrite wording); the owner states that check is complete, and the reviewing agent did not verify them or the cross-repo commit hashes against the other repository
+Signoff-Risk: Transcript escrow is not configured and the session container is ephemeral, so the transcript is likely unrecoverable and the digest uncheckable
+Signoff-Risk: Signoff trailers are self-asserted unless the commit is signed; the signing key here is the cloud session's, not the human's
+Signoff-Risk: 5 tests skipped in the full run (950 passed) for environment reasons: no ssh-keygen for signed-push cases, production attestation vectors and notes absent from this checkout, shallow clone or stale local main; those paths were not exercised here
+Signoff-Verified-By: jlin404@bu.edu
+Signoff-Agent: harness=claude-code/2.1.42 model=claude-sonnet-5-5 reasoning=medium interview=skeptical/software-general
