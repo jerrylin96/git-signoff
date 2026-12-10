@@ -122,7 +122,10 @@ third party encounters them). Two high-priority mechanisms:
   (human-comprehension attestation for AI-assisted research code) makes the
   standard citable; the endgame is journals/labs requiring attestations for
   AI-assisted analysis code. Builds directly on Phase 3d's researcher
-  accessibility work.
+  accessibility work. **Shipped 2026-12-08** as
+  [arXiv:2612.13894](https://arxiv.org/abs/2612.13894), *git-signoff:
+  Bringing Human Accountability Back to Agent-Powered Research*; the README's
+  Citing section and the site (hero and footer) link it.
 
 Pipeline in motion (kept intentionally generic here — personal-network
 details stay out of a public repo): a conference abstract on signoff is
@@ -304,7 +307,8 @@ with a verdict and the trigger that changes it:
   because it precedes `commit`, not because of the marker. And none of this
   is authenticity: a malicious agent or human with push rights can still
   write a false attestation (roadmap deferred item 3, unchanged); the paper
-  must say so. Ergonomic trade recorded: `/git-signoff` is longer to type
+  must say so (the published paper does, in "Limitations and points for
+  discussion"). Ergonomic trade recorded: `/git-signoff` is longer to type
   than `/signoff` and reads as a noun; accepted for discoverability
   (naming record below).
   *Verifier history lookup, decided kept (2026-09-09).* `check_head`'s last
@@ -422,9 +426,12 @@ Recorded so they never need re-derivation; each names its future fix.
 - ~~Cut `v0.5.0` and set up Zenodo archiving~~ — done 2026-09-10: `tag.yml`
   created `verify-v1.4` / `init-v7` at `c6143d5`, the `release` workflow cut
   `v0.5.0` from `0861610`, and Zenodo archives every release under concept
-  DOI `10.5281/zenodo.22683016` (recorded in `CITATION.cff`). `v0.5.0` is
-  the release the paper cites; `v0.4.0` (2026-09-09) predates the
-  deterministic producer.
+  DOI `10.5281/zenodo.22683016` (recorded in `CITATION.cff`). `v0.5.0` was
+  the release the paper was first planned to cite; `v0.4.0` (2026-09-09)
+  predates the deterministic producer. The published paper
+  ([arXiv:2612.13894](https://arxiv.org/abs/2612.13894), 2026-12-08)
+  describes `v0.6.0` and cites the concept DOI, which always resolves to the
+  newest release.
 - PyPI, for the record: publication remains dropped; nothing in the
   adoption path is installed by name. Should a distribution ever be needed,
   `git-attest` was free on 2026-09-08 (`git-signoff` is rejected by PyPI as
