@@ -214,6 +214,9 @@
     position: relative; border: 1px solid rgba(255,255,255,.06);
   }
   pre.cmd .c { color: var(--code-dim); }
+  pre.cmd.wrap { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 4.4rem; }
+  #cite pre.cmd { margin-bottom: .8rem; }
+  #cite pre.cmd + p { margin-top: 1.6rem; }
   .copy {
     position: absolute; top: .5rem; right: .5rem; display: none;
     font: 600 .7rem/1 ui-sans-serif, system-ui, sans-serif; letter-spacing: .05em;
@@ -284,6 +287,7 @@
       <a href="#install">Install</a>
       <a href="#customize">Customize</a>
       <a href="#badge">Badge</a>
+      <a href="#cite">Cite</a>
     </nav>
 
     <div class="gh"><a href="https://github.com/jerrylin96/git-signoff">GitHub&nbsp;↗</a></div>
@@ -305,6 +309,7 @@
       <div class="cta">
         <a class="btn solid" href="#install">Install in one step</a>
         <a class="btn ghost" href="https://github.com/jerrylin96/git-signoff/blob/main/skills/git-signoff/specs/gsa-core.md">Read the protocol</a>
+        <a class="btn ghost" href="https://arxiv.org/abs/2612.13894">Read the paper</a>
       </div>
     </div>
     <div aria-label="Example attestation record">
@@ -609,6 +614,48 @@ jobs:
   </div>
 </section>
 
+<!-- ================= 07 CITE ================= -->
+<section class="block" id="cite">
+  <div class="wrap sec">
+    <div class="label">
+      <span class="num">07</span>
+      <h2>Cite the paper or the software</h2>
+    </div>
+    <div class="body">
+      <p>There are two things to cite, and each has one DOI. If git-signoff
+      or the GSA format informs your work, please cite <strong>the paper</strong>,
+      <a href="https://arxiv.org/abs/2612.13894"><em>git-signoff: Bringing Human
+      Accountability Back to Agent-Powered Research</em></a>
+      (arXiv:2612.13894).</p>
+      <pre class="cmd" data-cite="paper-bibtex"><code>@misc{lin2026gitsignoff,
+  author        = {Lin, Jerry},
+  title         = {{git-signoff}: Bringing Human Accountability Back to Agent-Powered Research},
+  year          = {2026},
+  eprint        = {2612.13894},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.AI},
+  doi           = {10.48550/arXiv.2612.13894},
+  url           = {https://arxiv.org/abs/2612.13894}
+}</code></pre>
+      <pre class="cmd wrap" data-cite="paper-text"><code>Lin, J. (2026). git-signoff: Bringing Human Accountability Back to Agent-Powered Research. arXiv. https://doi.org/10.48550/arXiv.2612.13894</code></pre>
+      <p>To cite <strong>the software</strong> itself, use its Zenodo
+      archive. This DOI represents all versions and always resolves to the
+      newest, so the citation names no version. To cite one exact snapshot,
+      take that version’s DOI from the
+      <a href="https://doi.org/10.5281/zenodo.22683016">Zenodo record</a>.</p>
+      <pre class="cmd" data-cite="software-bibtex"><code>@misc{gitSignoff2026,
+  author       = {Lin, Jerry},
+  title        = {{git-signoff}: {Git Signoff Attestation} ({GSA})},
+  howpublished = {Zenodo software archive and GitHub repository},
+  year         = {2026},
+  doi          = {10.5281/zenodo.22683016},
+  url          = {https://github.com/jerrylin96/git-signoff}
+}</code></pre>
+      <pre class="cmd wrap" data-cite="software-text"><code>Lin, J. (2026). git-signoff: Git Signoff Attestation (GSA) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.22683016</code></pre>
+    </div>
+  </div>
+</section>
+
 </main>
 
 <footer class="site">
@@ -634,6 +681,8 @@ jobs:
         <li><a href="https://github.com/jerrylin96/git-signoff">GitHub repository</a></li>
         <li><a href="https://github.com/jerrylin96/git-signoff/releases/latest">Latest release</a></li>
         <li><a href="https://github.com/jerrylin96/git-signoff/blob/main/README.md">README</a></li>
+        <li><a href="https://arxiv.org/abs/2612.13894">Paper (arXiv:2612.13894)</a></li>
+        <li><a href="#cite">How to cite</a></li>
       </ul>
     </div>
   </div>

@@ -2,6 +2,7 @@
 
 [![git-signoff](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml/badge.svg)](https://github.com/jerrylin96/git-signoff/actions/workflows/git-signoff.yml)
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.22683016-blue)](https://doi.org/10.5281/zenodo.22683016)
+[![arXiv](https://img.shields.io/badge/arXiv-2612.13894-b31b1b)](https://arxiv.org/abs/2612.13894)
 
 **Put a human's understanding of an AI-assisted diff to the test before it merges.**
 
@@ -417,18 +418,57 @@ repository initializer). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Citing
 
-Releases are archived on Zenodo under the concept DOI
-`10.5281/zenodo.22683016`, which represents all versions and always resolves
-to the newest. It is the DOI recorded in `CITATION.cff` and the one to cite:
-a release cannot know its own version DOI, since Zenodo mints that only after
-the release is published. Version DOIs are listed on the Zenodo record
-(v0.5.0 is `10.5281/zenodo.22683017`) for citing one exact snapshot. `CITATION.cff` in the repository root carries the citation
-metadata (GitHub's "Cite this repository" button reads it), and
+There are two things to cite, and each has one DOI. The same citations are on
+the [project site](https://jerrylin96.github.io/git-signoff/#cite), and
+`CITATION.cff` carries both: its top-level fields describe the software
+(Zenodo reads them when it archives a release), and its `preferred-citation`
+block names the paper (GitHub's "Cite this repository" button shows it).
+
+**The paper.** If git-signoff or the GSA format informs your work, please cite
+[*git-signoff: Bringing Human Accountability Back to Agent-Powered Research*](https://arxiv.org/abs/2612.13894)
+(arXiv:2612.13894), which describes the protocol, its motivation, and
+deployment observations.
+
+```bibtex
+@misc{lin2026gitsignoff,
+  author        = {Lin, Jerry},
+  title         = {{git-signoff}: Bringing Human Accountability Back to Agent-Powered Research},
+  year          = {2026},
+  eprint        = {2612.13894},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.AI},
+  doi           = {10.48550/arXiv.2612.13894},
+  url           = {https://arxiv.org/abs/2612.13894}
+}
+```
+
+```text
+Lin, J. (2026). git-signoff: Bringing Human Accountability Back to Agent-Powered Research. arXiv. https://doi.org/10.48550/arXiv.2612.13894
+```
+
+**The software.** To cite the software itself, use its Zenodo archive.
+Releases are archived under the concept DOI `10.5281/zenodo.22683016`, which
+represents all versions and always resolves to the newest. It is the DOI
+recorded in `CITATION.cff` and the only software DOI this repository shows: a
+release cannot know its own version DOI, since Zenodo mints that only after
+the release is published. The citation therefore names no version. To cite
+one exact snapshot, take that version's DOI from the Zenodo record;
 [`CHANGELOG.md`](CHANGELOG.md) names, for each release, the verifier and
 initializer pins and the specification version it ships.
 
+```bibtex
+@misc{gitSignoff2026,
+  author       = {Lin, Jerry},
+  title        = {{git-signoff}: {Git Signoff Attestation} ({GSA})},
+  howpublished = {Zenodo software archive and GitHub repository},
+  year         = {2026},
+  doi          = {10.5281/zenodo.22683016},
+  url          = {https://github.com/jerrylin96/git-signoff}
+}
+```
+
 ```text
-Lin, J. (2026). git-signoff: Git Signoff Attestation (GSA) (v0.6.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.22683016
+Lin, J. (2026). git-signoff: Git Signoff Attestation (GSA) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.22683016
 ```
 
 ## License
