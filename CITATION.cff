@@ -9,12 +9,10 @@ authors:
     orcid: "https://orcid.org/0000-0003-1778-9426"
     affiliation: "Boston University Faculty of Computing and Data Sciences"
     email: jerrylin247365@gmail.com
-version: 0.6.0
+version: 0.6.1
 doi: 10.5281/zenodo.22683016
-date-released: 2026-12-05
-license:
-  - MIT
-  - Apache-2.0
+date-released: 2026-12-11
+license: MIT
 repository-code: "https://github.com/jerrylin96/git-signoff"
 url: "https://jerrylin96.github.io/git-signoff/"
 keywords:

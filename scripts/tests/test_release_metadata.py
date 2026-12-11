@@ -47,6 +47,22 @@ def test_citation_date_released_is_a_calendar_date():
     datetime.date.fromisoformat(_cff_field("date-released"))
 
 
+def test_citation_license_is_one_spdx_identifier():
+    """Zenodo builds each release's record from CITATION.cff and accepts one
+    license there. A list, which the citation file format allows, makes
+    Zenodo reject the whole release, and nothing in CI shows it: v0.6.0 was
+    not archived for this reason. The value is the software's license, as in
+    pyproject.toml; the specifications' Apache-2.0 license is stated in the
+    README and in skills/git-signoff/specs/LICENSE."""
+    match = re.search(r"^license:[ \t]*(\S.*?)[ \t]*$", _read("CITATION.cff"), re.M)
+    assert match, "CITATION.cff's license must be one value on the 'license:' line, not a list"
+    value = match.group(1).strip('"')
+    assert re.fullmatch(r"[A-Za-z0-9.+-]+", value), f"CITATION.cff license {value!r} is not one SPDX identifier"
+    project = re.search(r'^license\s*=\s*\{\s*text\s*=\s*"([^"]+)"\s*\}', _read("pyproject.toml"), re.M)
+    assert project, "pyproject.toml has no license text"
+    assert value == project.group(1)
+
+
 def test_citation_points_at_this_repository():
     assert _cff_field("repository-code") == "https://github.com/jerrylin96/git-signoff"
 

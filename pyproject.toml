@@ -5,7 +5,7 @@
 # "Private" classifier makes PyPI refuse an upload should anyone try.
 [project]
 name = "git-signoff"
-version = "0.6.0"
+version = "0.6.1"
 description = "Git Signoff Attestation (GSA) Protocol v1.0 — Socratic human-comprehension attestations in git (not distributed on PyPI)"
 readme = "README.md"
 license = { text = "MIT" }
