@@ -117,9 +117,14 @@ def test_paper_citations_match_citation_file():
     assert text.endswith(f" https://doi.org/{paper['doi']}")
 
 
-def test_software_bibtex_is_the_entry_the_paper_uses():
-    """The paper cites the software too. Its entry and the README's are the
-    same text, so the paper and the repository give one software citation."""
+def test_software_bibtex_matches_the_entry_the_paper_uses():
+    """The paper cites the software too. Its entry and the README's agree on
+    everything but the year: the paper's bibliography is fixed at
+    publication, while the README's year follows the newest release."""
     entry = re.search(r"^@misc\{gitSignoff2026,\n.*?^\}$", _read("paper/references.bib"), re.M | re.S)
     assert entry, "paper/references.bib has no gitSignoff2026 entry"
-    assert entry.group(0) == _readme_citations()["software-bibtex"]
+
+    def without_year(bibtex):
+        return re.sub(r"^\s*year\s*=.*\n", "", bibtex, flags=re.M)
+
+    assert without_year(entry.group(0)) == without_year(_readme_citations()["software-bibtex"])

@@ -219,7 +219,8 @@ dates on `origin`.
   `CITATION.cff` names the paper as `preferred-citation`, so GitHub's "Cite
   this repository" button gives the paper; its top-level fields still
   describe the software. The software citation carries the Zenodo concept
-  DOI and no version number, so a release no longer edits it.
+  DOI and no version number, so a release edits it only when the release
+  year changes (a test fails until the year is updated).
 - **Delivery:** new immutable `init-v11` and `verify-v1.8` pins, published on
   merge, and the first project release since `v0.5.0`. The project, helper
   and citation versions move to `0.6.0` together (`pyproject.toml`,
