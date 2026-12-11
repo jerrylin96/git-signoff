@@ -384,7 +384,7 @@ every surface; [docs/roadmap.md#phase-4-amendment-2026-08-30](docs/roadmap.md#ph
 
 ## Status & roadmap
 
-**v0.6.0** ships the researcher-facing feature set described above —
+**v0.6.1** ships the researcher-facing feature set described above —
 repo-local profiles, the default-on science guard, and profile provenance
 digests — plus the deterministic producer `attest.py` with approval-marker
 binding, on a single distribution channel (the vendored skill folder),

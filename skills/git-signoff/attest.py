@@ -193,7 +193,7 @@ from datetime import datetime, timezone  # noqa: E402
 from pathlib import Path  # noqa: E402
 from typing import Mapping, Protocol  # noqa: E402
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 SPEC_VERSION = "1.0"
 NOTES_REF = "refs/notes/signoff"
 NOTES_TRACKING_REF = "refs/notes/signoff-remote"

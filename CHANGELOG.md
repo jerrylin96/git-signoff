@@ -5,6 +5,20 @@ the composite action (`verify-vX.Y`) and the initializer (`init-vN`) never
 move and are listed with the release that introduced them. Dates are the tag
 dates on `origin`.
 
+## v0.6.1 — 2026-12-11 (no new pins; `verify-v1.8` and `init-v11` unchanged)
+
+- **Fixed** the release metadata so that Zenodo archives the release.
+  `CITATION.cff` has listed two licenses (`MIT` and `Apache-2.0`) since the
+  specifications were relicensed, which the citation file format allows.
+  Zenodo accepts one value in that field and rejected `v0.6.0` for it, so
+  `v0.6.0` has no Zenodo record. The field is `MIT` again, the software's
+  license as in `pyproject.toml`; the specifications stay under Apache-2.0
+  (`skills/git-signoff/specs/LICENSE`). A test fails if the field holds
+  more than one value.
+- **Unchanged:** the verifier, the initializer, the specifications and the
+  pins. Apart from the version that `attest.py --version` reports, the code
+  is that of `v0.6.0`.
+
 ## v0.6.0 — 2026-12-05 (`verify-v1.8`, `init-v11`, spec 3.9.0, escrow spec 1.0.2)
 
 - **Security:** closed a pull-request gate bypass in head mode's merge-commit
