@@ -124,8 +124,9 @@ third party encounters them). Two high-priority mechanisms:
   AI-assisted analysis code. Builds directly on Phase 3d's researcher
   accessibility work. **Shipped 2026-12-08** as
   [arXiv:2612.13894](https://arxiv.org/abs/2612.13894), *git-signoff:
-  Bringing Human Accountability Back to Agent-Powered Research*; the README's
-  Citing section and the site (hero and footer) link it.
+  Bringing Human Accountability Back to Agent-Powered Research*. The README's
+  Citing section and the site's Cite section give its citation beside the
+  software's, and `CITATION.cff` names it as `preferred-citation`.
 
 Pipeline in motion (kept intentionally generic here — personal-network
 details stay out of a public repo): a conference abstract on signoff is

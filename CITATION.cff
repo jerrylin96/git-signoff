@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: "If you use git-signoff or the Git Signoff Attestation (GSA) format, please cite it as below."
+message: "If you use git-signoff or the Git Signoff Attestation (GSA) format, please cite the paper, arXiv:2612.13894. To cite the software itself, use its Zenodo DOI."
 type: software
 title: "git-signoff: Git Signoff Attestation (GSA)"
 abstract: "A Socratic reverse-interview skill for AI coding agents that interviews a human on an AI-assisted diff across four axes (mechanics and intent, trade-offs and edge cases, boundary conditions and failure loudness, and ownership) before it merges, and records the declared interview outcome, the accepted trade-offs and risks, and the human's accountability, or an explicit decision to skip the interview, as a tamper-evident attestation in git history."
@@ -23,3 +23,14 @@ keywords:
   - attestation
   - git
   - software provenance
+preferred-citation:
+  type: generic
+  title: "git-signoff: Bringing Human Accountability Back to Agent-Powered Research"
+  authors:
+    - family-names: Lin
+      given-names: Jerry
+      orcid: "https://orcid.org/0000-0003-1778-9426"
+  year: 2026
+  month: 12
+  doi: 10.48550/arXiv.2612.13894
+  url: "https://arxiv.org/abs/2612.13894"

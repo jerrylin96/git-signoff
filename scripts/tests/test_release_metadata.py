@@ -61,10 +61,6 @@ def test_changelog_top_heading_is_unreleased_or_current_version():
     )
 
 
-def test_readme_citation_names_current_version():
-    assert f"(v{_pyproject_version()})" in _read("README.md")
-
-
 def test_readme_status_names_current_version():
     """The status paragraph says which release it describes."""
     status = re.search(r"^## Status & roadmap\n\n\*\*v([0-9.]+)\*\* ships", _read("README.md"), re.M)

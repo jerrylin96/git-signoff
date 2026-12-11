@@ -213,6 +213,13 @@ dates on `origin`.
 - **Updated** `verify_signoff.py` to enforce single-valued
   `Signoff-Transcript-Escrow` trailers and `gsa-escrow.md` §3.2–§3.3 to match
   the pilot's manifest fingerprint encoding and repository-relative locators.
+- **Changed** how the project is cited. The README and the site each show two
+  citations, as BibTeX and as one plain-text line: the paper
+  ([arXiv:2612.13894](https://arxiv.org/abs/2612.13894)) and the software.
+  `CITATION.cff` names the paper as `preferred-citation`, so GitHub's "Cite
+  this repository" button gives the paper; its top-level fields still
+  describe the software. The software citation carries the Zenodo concept
+  DOI and no version number, so a release no longer edits it.
 - **Delivery:** new immutable `init-v11` and `verify-v1.8` pins, published on
   merge, and the first project release since `v0.5.0`. The project, helper
   and citation versions move to `0.6.0` together (`pyproject.toml`,
