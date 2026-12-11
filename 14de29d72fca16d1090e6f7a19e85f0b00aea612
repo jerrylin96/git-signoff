@@ -1,0 +1,19 @@
+[SIGNOFF acfbb99]: human comprehension and risk attestation
+
+Standard interview on PR #31: the paper and software citations made consistent across the README, the site and CITATION.cff, with tests that fail when a copy drifts. Five probes across the four axes; one remediation, on when Zenodo archives (at release, not at merge), passed on a fresh scenario.
+
+Signoff-Spec-Version: 1.0
+Signoff-Status: VERIFIED_BY_HUMAN
+Signoff-Timestamp: 2026-12-11T21:22:29Z
+Signoff-Base-SHA: bc05bd32703fc9cc250a4e02db82e72203fb7c7b
+Signoff-Reviewed-Commit-SHA: acfbb995d36f85981d93aa458b4c1c49b9e62113
+Signoff-Reviewed-Tree-SHA: 14de29d72fca16d1090e6f7a19e85f0b00aea612
+Signoff-Harness-ID: claude-code
+Signoff-Conversation-ID: 5361072f-2740-51fe-b70a-f84aff8f329f
+Signoff-Transcript-Digest: sha256:92fd2432966e898aa21ac1e7868f95b1e7e8e0510102878f796f12489cf7397c
+Signoff-Transcript-Bytes: 4667255
+Signoff-Tradeoff: The software citation names no version (the release test that required one in the README is removed); a reader who needs one exact version takes that version's DOI from the Zenodo record.
+Signoff-Tradeoff: GitHub's Cite this repository button now gives the paper in place of the software; the software citation is taken from the README, the site, or Zenodo.
+Signoff-Risk: Zenodo's handling of preferred-citation in CITATION.cff is unconfirmed and no check in this repository covers it; the v0.6.0 record must be checked after the release is published (not after the merge) and corrected on Zenodo if it is wrong.
+Signoff-Verified-By: jlin404@bu.edu
+Signoff-Agent: harness=claude-code/2.1.42 model=claude-fable-5-2 reasoning=xhigh interview=standard/software-general
